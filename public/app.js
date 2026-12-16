@@ -1,0 +1,284 @@
+{
+const $ = s => document.querySelector(s);
+const app = $('#app'), top = $('#st'), banner = $('#banner');
+const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+const pl = (n, a, b, c) => { const m = n % 10, h = n % 100; return m === 1 && h !== 11 ? a : m >= 2 && m <= 4 && (h < 12 || h > 14) ? b : c; };
+const MODES = {
+  match: { t: 'Совпадения', d: '+1 за каждого, у кого есть такой же ответ' },
+  unique: { t: 'Несовпадения', d: '+1 за каждый ответ, которого больше ни у кого нет' },
+  mixed: { t: 'Вперемешку', d: 'Режим выпадает случайно в каждом раунде и виден до ответа' },
+};
+const LS = {
+  get(k, d) { try { return localStorage.getItem(k) ?? d; } catch { return d; } },
+  set(k, v) { try { localStorage.setItem(k, v); } catch {} },
+};
+const ALPH = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
+const newCode = () => Array.from({ length: 4 }, () => ALPH[Math.floor(Math.random() * ALPH.length)]).join('');
+const codeFromUrl = () => (new URLSearchParams(location.search).get('r') || '').toUpperCase().replace(/[^A-Z0-9]/g, '').slice(0, 8);
+
+let pid = LS.get('sv-pid', null);
+if (!pid) { pid = crypto.randomUUID ? crypto.randomUUID() : Date.now() + '-' + Math.random().toString(36).slice(2); LS.set('sv-pid', pid); }
+let myName = LS.get('sv-name', '');
+let code = null, ws = null, S = null, offset = 0, retry = 0, sel = null, err = '', lastKey = '', stopped = false, flushed = false, draftT = null, errT = null;
+
+/* соединение */
+function connect() {
+  if (!code) return;
+  const proto = location.protocol === 'https:' ? 'wss' : 'ws';
+  const sock = new WebSocket(`${proto}://${location.host}/ws/${code}`);
+  ws = sock;
+  sock.onopen = () => { retry = 0; send({ t: 'hello', pid, name: myName, code }); render(); };
+  sock.onmessage = e => {
+    let m; try { m = JSON.parse(e.data); } catch { return; }
+    if (m.t === 'state') {
+      offset = m.now - Date.now();
+      if (S && (S.phase !== m.phase || S.round !== m.round)) sel = null;
+      S = m; render();
+    } else if (m.t === 'err') showErr(m.msg);
+  };
+  sock.onclose = e => {
+    if (ws !== sock) return;
+    if (e.code === 4000) { stopped = true; leave(); return; }
+    if (stopped) return;
+    render();
+    setTimeout(connect, Math.min(8000, 400 * 2 ** retry++));
+  };
+}
+const send = o => { if (ws && ws.readyState === 1) ws.send(JSON.stringify(o)); };
+function showErr(m) { err = m; render(); clearTimeout(errT); errT = setTimeout(() => { err = ''; render(); }, 4500); }
+function leave() { const keep = err; code = null; S = null; if (ws) { const w = ws; ws = null; try { w.close(); } catch {} } history.replaceState(null, '', location.pathname); err = keep; render(); }
+
+/* общие кусочки */
+const me = () => S.players.find(p => p.id === S.me);
+const isHost = () => S && S.host === S.me;
+const hostName = () => esc(S.players.find(p => p.id === S.host)?.name || '?');
+const pname = id => esc(S.players.find(p => p.id === id)?.name || 'ушёл');
+const left = () => S.deadline ? Math.max(0, Math.ceil((S.deadline - (Date.now() + offset)) / 1000)) : null;
+const catCard = () => `<div class="cat"><span class="badge m-${S.rmode}">${MODES[S.rmode].t}</span><h2>${esc(S.cat)}</h2><p>${MODES[S.rmode].d}</p>${S.phase === 'write' && S.deadline ? `<div class="timer" id="timer"><span id="tleft">${left()}</span> с</div>` : ''}</div>`;
+const rows = p => `<div class="rows">${S.players.map(x => [x.name, p[x.id] || 0]).sort((a, b) => b[1] - a[1]).map(([n, v]) => `<span>${esc(n)}<b>+${v}</b></span>`).join('')}</div>`;
+function board() {
+  const arr = S.players.map(p => [p.name, p.score]).sort((a, b) => b[1] - a[1]), mx = Math.max(1, ...arr.map(a => a[1]));
+  return `<div class="bars">${arr.map(([n, v]) => `<div class="bar"><span class="bn">${esc(n)}</span><span class="bt"><i style="width:${v / mx * 100}%"></i></span><b>${v}</b></div>`).join('')}</div>`;
+}
+const seg = (name, opts, cur) => `<div class="seg">${opts.map(([v, l]) => `<button data-set="${name}" data-v="${v}" class="${String(cur) === String(v) ? 'on' : ''}" aria-pressed="${String(cur) === String(v)}">${l}</button>`).join('')}</div>`;
+const hostOnly = (yes, no) => isHost() ? yes : `<p class="wait">${no}</p>`;
+
+/* экраны */
+function vHome() {
+  const c = codeFromUrl();
+  return `
+<section class="hero">
+  <div><h2>Пиши то же, что и все. Или ровно наоборот.</h2>
+  <p>Каждый отвечает со своего телефона, ответы скрыты до конца раунда. Потом ведущий собирает совпадения в группы, а очки считаются сами.</p></div>
+  <div class="art" aria-hidden="true">
+    <div class="sg"><span class="tc t1">кот</span><span class="tc t2">Кошка</span><span class="tc t3">котик</span><b class="pts">+2 каждому</b></div>
+    <div class="sg"><span class="tc t4">ёж</span><b class="pts pk">+1 за уникальность</b></div>
+  </div>
+</section>
+<form class="card homec" id="homef">
+  <label for="nm">Твоё имя</label>
+  <input id="nm" data-keep maxlength="16" autocomplete="nickname" value="${esc(myName)}" placeholder="Как тебя показывать">
+  ${c ? `<button class="btn big" data-act="join">Войти в комнату ${esc(c)}</button>` : `
+  <button class="btn big" data-act="create" type="button">Создать комнату</button>
+  <p class="or">или войти по коду</p>
+  <div class="addrow"><input id="cd" data-keep maxlength="6" placeholder="Код, например K7QX" autocapitalize="characters" autocomplete="off"><button class="ghost" data-act="join">Войти</button></div>`}
+  <p class="err">${esc(err)}</p>
+</form>`;
+}
+
+function vWait() { return `<div class="cat"><h2>Подключаемся к комнате ${esc(code)}…</h2></div>`; }
+
+function vLobby() {
+  const s = S.settings, h = isHost(), link = `${location.origin}${location.pathname}?r=${S.code}`;
+  const hostOn = S.players.find(p => p.id === S.host)?.online;
+  return `<section class="lobby">
+  <div class="card"><h3>Комната</h3>
+    <div class="bigcode">${esc(S.code)}</div>
+    <p class="hint">Пусть остальные откроют ссылку или введут код на главной.</p>
+    <div class="share"><code id="link">${esc(link)}</code><button class="btn" data-act="copy">Скопировать</button></div>
+  </div>
+  <div class="card"><h3>Игроки · ${S.players.length}</h3>
+    <div class="plist">${S.players.map(p => `<div class="prow"><span class="dot ${p.online ? '' : 'off'}"></span><span class="nm">${esc(p.name)}${p.id === S.me ? ' (ты)' : ''}</span>${p.id === S.host ? '<small>ведущий</small>' : ''}${h && p.id !== S.me ? `<button class="x" data-kick="${esc(p.id)}" aria-label="Убрать ${esc(p.name)}">×</button>` : ''}</div>`).join('')}</div>
+    ${!hostOn && !h ? `<p class="hint">Ведущий не в сети.</p><button class="ghost" style="color:var(--ink)" data-act="claimHost">Стать ведущим</button>` : ''}
+    <p class="hint">Нужно минимум 3 игрока, лучше 4–8.</p>
+  </div>
+  <div class="card wide"><h3>Настройки</h3>
+    ${h ? `
+    <div class="modes">${Object.entries(MODES).map(([k, m]) => `<button class="mode ${s.mode === k ? 'on' : ''}" data-set="mode" data-v="${k}" aria-pressed="${s.mode === k}"><b>${m.t}</b><span>${m.d}</span></button>`).join('')}</div>
+    <div class="opts">
+      <label>Раундов</label>${seg('rounds', [[3, '3'], [5, '5'], [8, '8'], [10, '10']], s.rounds)}
+      <label>Ответов за ход</label>${seg('per', [[1, '1'], [3, '3'], [5, '5']], s.per)}
+      <label>Время на ответы</label>${seg('timer', [[0, 'Без таймера'], [60, '60 с'], [90, '90 с'], [120, '2 мин']], s.timer)}
+    </div>
+    <h3 style="margin-top:20px">Свои категории</h3>
+    <textarea id="custom" data-keep rows="3" placeholder="По одной на строку, например: Что Вика берёт в отпуск">${esc(s.custom)}</textarea>
+    <p class="hint">Перемешаются со встроенными.</p>` : `
+    <ul class="summary"><li>Режим: <b>${MODES[s.mode].t}</b>. ${MODES[s.mode].d}</li><li>Раундов: <b>${s.rounds}</b>, ответов за ход: <b>${s.per}</b></li><li>Время на ответы: <b>${s.timer ? s.timer + ' с' : 'без таймера'}</b></li>${s.custom.trim() ? `<li>Есть свои категории: ${s.custom.split('\n').filter(x => x.trim()).length}</li>` : ''}</ul>
+    <p class="hint">Настройки меняет ведущий (${hostName()}).</p>`}
+  </div></section>
+  <div class="go"><p class="err">${esc(err)}</p>${hostOnly(`<button class="btn big" data-act="start" ${S.players.length < 3 ? 'disabled' : ''}>Начать игру</button>`, `Ждём, когда ${hostName()} начнёт игру`)}</div>`;
+}
+
+function vWrite() {
+  const m = me(), done = m?.done, per = S.settings.per;
+  const vals = S.mine || [];
+  const ready = S.players.filter(p => p.done).length;
+  return `<section>${catCard()}
+  <div class="wr">
+    <form class="card af" id="ansf"><h3>${done ? 'Ответы сданы' : per > 1 ? `Напиши ${per} ${pl(per, 'ответ', 'ответа', 'ответов')}` : 'Твой ответ'}</h3>
+      ${Array.from({ length: per }, (_, i) => `<input class="ans" id="ans${i}" data-keep maxlength="40" autocomplete="off" placeholder="${per > 1 ? 'Ответ ' + (i + 1) : 'Ответ'}" aria-label="Ответ ${i + 1}" value="${esc(vals[i] || '')}" ${done ? 'disabled' : ''}>`).join('')}
+      ${done ? `<button class="ghost" type="button" data-act="unsubmit">Изменить ответы</button>` : `<button class="btn big">Готово</button>`}
+      <p class="hint">Остальные не видят твои ответы до конца раунда.${S.deadline ? ' Когда время выйдет, засчитается то, что успел написать.' : ''}</p>
+    </form>
+    <div class="card"><h3>Сдали ${ready} из ${S.players.length}</h3>
+      <div class="done">${S.players.map(p => `<span class="${p.done ? 'y' : ''}">${p.done ? '✓ ' : ''}${esc(p.name)}${p.online ? '' : ' · не в сети'}</span>`).join('')}</div>
+      ${isHost() ? `<button class="ghost" style="color:var(--ink);margin-top:16px" data-act="endWrite">Закончить приём ответов</button>` : ''}
+    </div>
+  </div></section>`;
+}
+
+function vGroup() {
+  const h = isHost(), byId = Object.fromEntries(S.ans.map(a => [a.id, a]));
+  const gs = S.groups.map((g, gi) => {
+    const k = new Set(g.map(id => byId[id].pid)).size, v = S.gv[gi];
+    return `<div class="grp ${h && sel && !g.includes(sel) ? 'target' : ''}" data-g="${gi}" ${h && sel ? 'tabindex="0" role="button"' : ''}>
+      <div class="gh"><span>${k} ${pl(k, 'игрок', 'игрока', 'игроков')}</span><b class="${v ? 'plus' : 'zero'}">${v ? '+' + v : '0'}</b></div>
+      <div class="chips">${g.map(id => `<button class="chip ${h ? '' : 'ro'} ${sel === id ? 'sel' : ''}" ${h ? `data-a="${esc(id)}" aria-pressed="${sel === id}"` : 'tabindex="-1"'}><span>${esc(byId[id].text)}</span><small>${pname(byId[id].pid)}</small></button>`).join('')}</div></div>`;
+  }).join('');
+  return `<section>${catCard()}
+  <div class="card ghelp">${h
+    ? `<b>${sel ? 'Теперь нажми на группу, куда перенести ответ, или на «Отдельно».' : 'Проверьте группы вместе. Нажми на ответ, чтобы перенести его.'}</b>Похожие написания склеены автоматически: регистр, ё, окончания, опечатки. Синонимы решаете вы, все видят изменения сразу.`
+    : `<b>${hostName()} собирает совпадения.</b>Спорьте вслух, изменения видны всем сразу.`}</div>
+  <div class="groups">${gs}${h && sel ? `<button class="grp newg" data-g="new">Отдельно, новая группа</button>` : ''}</div>
+  ${S.ans.length ? '' : '<p>В этом раунде никто ничего не написал.</p>'}
+  <div class="card prev"><h3>Очки за раунд</h3>${rows(S.pts)}</div>
+  <div class="go">${hostOnly(`<button class="ghost" data-act="reset">Вернуть авто-группы</button><button class="btn big" data-act="score">Засчитать раунд</button>`, 'Раунд засчитает ведущий')}</div></section>`;
+}
+
+function vResult() {
+  const last = S.round >= S.settings.rounds;
+  return `<section>${catCard()}
+  <div class="res"><div class="card"><h3>Раунд ${S.round}</h3>${rows(S.hist[S.hist.length - 1]?.p || {})}</div><div class="card"><h3>Общий счёт</h3>${board()}</div></div>
+  <div class="go">${hostOnly(`<button class="btn big" data-act="next">${last ? 'Итоги игры' : 'Следующий раунд'}</button>`, last ? 'Сейчас будут итоги' : 'Следующий раунд запустит ведущий')}</div></section>`;
+}
+
+function vFinal() {
+  const arr = S.players.map(p => [p.name, p.score]).sort((a, b) => b[1] - a[1]), topS = arr.length ? arr[0][1] : 0;
+  const win = arr.filter(a => a[1] === topS).map(a => esc(a[0]));
+  return `<section class="final">
+  <div class="win"><p>${win.length > 1 ? 'Ничья' : 'Победа'}</p><h2>${win.join(' и ')}</h2><p>${topS} ${pl(topS, 'очко', 'очка', 'очков')}</p></div>
+  <div class="card"><h3>Итоговый счёт</h3>${board()}</div>
+  <div class="card"><h3>По раундам</h3><div class="scroll"><table><thead><tr><th>Раунд</th><th>Категория</th>${S.players.map(p => `<th>${esc(p.name)}</th>`).join('')}</tr></thead>
+  <tbody>${S.hist.map(r => `<tr><td>${r.r}<span class="badge sm m-${r.mode}">${MODES[r.mode].t}</span></td><td>${esc(r.cat)}</td>${S.players.map(p => `<td>${r.p[p.id] || 0}</td>`).join('')}</tr>`).join('')}</tbody></table></div></div>
+  <div class="go">${hostOnly(`<button class="ghost" data-act="lobby">В лобби</button><button class="btn big" data-act="start">Сыграть ещё</button>`, 'Новую игру запустит ведущий')}</div></section>`;
+}
+
+function vTop() {
+  if (!code) return '';
+  const on = ws && ws.readyState === 1;
+  return `<span><span class="dot ${on ? '' : 'off'}"></span><span class="code">${esc(code)}</span></span>${S && S.round && S.phase !== 'lobby' ? `<span>Раунд ${S.round} из ${S.settings.rounds}</span>` : ''}<button class="ghost" data-act="leave" style="min-height:40px;padding:6px 14px">Выйти</button>`;
+}
+
+/* отрисовка с сохранением набранного текста */
+function snapshot() {
+  const vals = {};
+  app.querySelectorAll('[data-keep]').forEach(el => { vals[el.id] = el.value; });
+  const a = document.activeElement;
+  return { vals, focus: a && a.id && app.contains(a) ? a.id : null, s: a?.selectionStart, e: a?.selectionEnd };
+}
+function restore(k) {
+  for (const [id, v] of Object.entries(k.vals)) { const el = document.getElementById(id); if (el && !el.disabled) el.value = v; }
+  if (k.focus) { const el = document.getElementById(k.focus); if (el && !el.disabled) { el.focus(); try { el.setSelectionRange(k.s, k.e); } catch {} } }
+}
+function render() {
+  const key = !code ? 'home' : !S ? 'wait' : S.phase + ':' + S.round + ':' + (S.phase === 'write' ? !!me()?.done : '') + ':' + isHost();
+  const keep = key === lastKey ? snapshot() : null;
+  app.innerHTML = !code ? vHome() : !S ? vWait() : ({ lobby: vLobby, write: vWrite, group: vGroup, result: vResult, final: vFinal }[S.phase] || vWait)();
+  if (keep) restore(keep);
+  top.innerHTML = vTop();
+  const hostOff = S && !isHost() && !S.players.find(p => p.id === S.host)?.online;
+  banner.innerHTML = code && S && !(ws && ws.readyState === 1) ? '<div class="banner">Связь потерялась, переподключаемся…</div>'
+    : hostOff && S.phase !== 'lobby' ? `<div class="banner">Ведущий не в сети. <button class="btn" data-act="claimHost" style="min-height:36px;padding:4px 14px;margin-left:8px">Стать ведущим</button></div>` : '';
+  if (key !== lastKey) {
+    const phaseChanged = lastKey.split(':')[0] !== key.split(':')[0] || lastKey.split(':')[1] !== key.split(':')[1];
+    lastKey = key;
+    if (phaseChanged) { window.scrollTo(0, 0); flushed = false; }
+    if (S && S.phase === 'write' && !me()?.done) app.querySelector('.ans')?.focus();
+  }
+}
+
+/* действия */
+const answersNow = () => [...app.querySelectorAll('.ans')].map(i => i.value.trim());
+function sendDraft() { clearTimeout(draftT); if (S?.phase === 'write' && !me()?.done) send({ t: 'answers', list: answersNow(), final: false }); }
+function setSetting(k, v) { send({ t: 'settings', settings: { ...S.settings, [k]: v } }); }
+function enter(create) {
+  const n = ($('#nm')?.value || '').trim().slice(0, 16);
+  if (!n) { showErr('Напиши имя'); $('#nm')?.focus(); return; }
+  let c = create ? newCode() : (codeFromUrl() || ($('#cd')?.value || '').toUpperCase().replace(/[^A-Z0-9]/g, ''));
+  if (!create && c.length < 3) { showErr('Введи код комнаты'); $('#cd')?.focus(); return; }
+  myName = n; LS.set('sv-name', n);
+  code = c; stopped = false; err = ''; S = null;
+  history.replaceState(null, '', `?r=${c}`);
+  render(); connect();
+}
+const ACT = {
+  create: () => enter(true),
+  join: () => enter(false),
+  leave() { stopped = true; leave(); },
+  copy() {
+    const t = $('#link')?.textContent || '';
+    const b = app.querySelector('[data-act=copy]');
+    Promise.resolve(navigator.clipboard?.writeText(t)).then(() => { if (b) b.textContent = 'Скопировано'; }, () => { getSelection().selectAllChildren($('#link')); if (b) b.textContent = 'Выделено, скопируй'; });
+  },
+  start: () => send({ t: 'start' }),
+  claimHost: () => send({ t: 'claimHost' }),
+  unsubmit: () => send({ t: 'answers', list: S.mine || answersNow(), final: false }),
+  endWrite: () => { sendDraft(); send({ t: 'endWrite' }); },
+  reset: () => { sel = null; send({ t: 'reset' }); },
+  score: () => send({ t: 'score' }),
+  next: () => send({ t: 'next' }),
+  lobby: () => send({ t: 'lobby' }),
+};
+
+document.addEventListener('click', e => {
+  const t = e.target; let el;
+  if ((el = t.closest('[data-kick]'))) { send({ t: 'kick', pid: el.dataset.kick }); return; }
+  if ((el = t.closest('[data-set]'))) { const v = el.dataset.v; setSetting(el.dataset.set, isNaN(+v) ? v : +v); return; }
+  if ((el = t.closest('[data-a]'))) {
+    // ответ уже выбран, а нажали на ответ в другой группе — значит, переносим туда
+    const gi = S.groups.findIndex(g => g.includes(el.dataset.a));
+    if (sel && !S.groups[gi].includes(sel)) { send({ t: 'move', aid: sel, to: gi }); sel = null; render(); return; }
+    sel = sel === el.dataset.a ? null : el.dataset.a; render(); return;
+  }
+  if ((el = t.closest('[data-g]')) && sel && isHost()) { const to = el.dataset.g === 'new' ? 'new' : +el.dataset.g; send({ t: 'move', aid: sel, to }); sel = null; render(); return; }
+  if ((el = t.closest('[data-act]')) && ACT[el.dataset.act]) { e.preventDefault(); ACT[el.dataset.act](); }
+});
+document.addEventListener('keydown', e => {
+  const t = e.target;
+  if ((e.key === 'Enter' || e.key === ' ') && t.matches('.grp[data-g]:not(button)')) { e.preventDefault(); t.click(); }
+  if (e.key === 'Enter' && t.classList.contains('ans')) {
+    const all = [...app.querySelectorAll('.ans')], i = all.indexOf(t);
+    if (i < all.length - 1) { e.preventDefault(); all[i + 1].focus(); }
+  }
+});
+document.addEventListener('submit', e => {
+  e.preventDefault();
+  if (e.target.id === 'homef') enter(false);
+  if (e.target.id === 'ansf') { clearTimeout(draftT); send({ t: 'answers', list: answersNow(), final: true }); }
+});
+let customT = null;
+document.addEventListener('input', e => {
+  if (e.target.classList.contains('ans')) { clearTimeout(draftT); draftT = setTimeout(sendDraft, 500); }
+  if (e.target.id === 'custom' && isHost()) { clearTimeout(customT); customT = setTimeout(() => setSetting('custom', $('#custom').value), 600); }
+});
+setInterval(() => {
+  if (!S || S.phase !== 'write' || !S.deadline) return;
+  const l = left(), el = $('#tleft');
+  if (el) { el.textContent = l; $('#timer')?.classList.toggle('low', l <= 10); }
+  if (l <= 2 && !flushed) { flushed = true; sendDraft(); }
+}, 250);
+document.addEventListener('visibilitychange', () => { if (!document.hidden && code && !stopped && (!ws || ws.readyState > 1)) { retry = 0; connect(); } });
+
+render();
+if (codeFromUrl() && myName) enter(false);
+}
