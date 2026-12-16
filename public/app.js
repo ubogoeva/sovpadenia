@@ -27,6 +27,7 @@ const codeFromUrl = () => (new URLSearchParams(location.search).get('r') || '').
 let pid = LS.get('sv-pid', null);
 if (!pid) { pid = crypto.randomUUID ? crypto.randomUUID() : Date.now() + '-' + Math.random().toString(36).slice(2); LS.set('sv-pid', pid); }
 let myName = LS.get('sv-name', '');
+let lastRx = 0;
 let code = null, ws = null, S = null, offset = 0, retry = 0, sel = null, err = '', lastKey = '', stopped = false, flushed = false, draftT = null, errT = null;
 
 /* соединение */
@@ -35,9 +36,11 @@ function connect() {
   const proto = location.protocol === 'https:' ? 'wss' : 'ws';
   const sock = new WebSocket(`${proto}://${location.host}/ws/${code}`);
   ws = sock;
-  sock.onopen = () => { retry = 0; send({ t: 'hello', pid, name: myName, code }); render(); };
+  sock.onopen = () => { retry = 0; lastRx = Date.now(); send({ t: 'hello', pid, name: myName, code }); render(); };
   sock.onmessage = e => {
     let m; try { m = JSON.parse(e.data); } catch { return; }
+    lastRx = Date.now();
+    if (m.t === 'rehello') { send({ t: 'hello', pid, name: myName, code }); return; }
     if (m.t === 'state') {
       offset = m.now - Date.now();
       if (S && (S.phase !== m.phase || S.round !== m.round)) sel = null;
@@ -236,7 +239,7 @@ function enter(create) {
 const ACT = {
   create: () => enter(true),
   join: () => enter(false),
-  leave() { stopped = true; leave(); },
+  leave() { send({ t: 'leave' }); stopped = true; leave(); },
   copy() {
     const t = $('#link')?.textContent || '';
     const b = app.querySelector('[data-act=copy]');
@@ -290,7 +293,15 @@ setInterval(() => {
   if (el) { el.textContent = l; $('#timer')?.classList.toggle('low', l <= 10); }
   if (l <= 2 && !flushed) { flushed = true; sendDraft(); }
 }, 250);
-document.addEventListener('visibilitychange', () => { if (!document.hidden && code && !stopped && (!ws || ws.readyState > 1)) { retry = 0; connect(); } });
+// пульс: сервер по нему понимает, кто реально в сети; молчащий сервер — повод переподключиться
+function reconnectNow() { const old = ws; ws = null; try { old && old.close(); } catch {} retry = 0; connect(); }
+setInterval(() => {
+  if (!code || stopped || !ws) return;
+  if (ws.readyState === 1) {
+    if (Date.now() - lastRx > 25000) reconnectNow(); else send({ t: 'ping' });
+  }
+}, 10000);
+document.addEventListener('visibilitychange', () => { if (!document.hidden && code && !stopped && (!ws || ws.readyState > 1 || Date.now() - lastRx > 15000)) reconnectNow(); });
 
 render();
 if (codeFromUrl() && myName) enter(false);

@@ -16,6 +16,11 @@ export default {
 
 const MAX_PLAYERS = 12;
 const ROOM_TTL = 3 * 24 * 3600 * 1000; // комната без активности стирается через 3 дня
+// Присутствие: клиент шлёт ping раз в 10 с. Сокет без сообщений 30 с считаем мёртвым
+// (телефон уснул, сеть пропала, вкладку закрыли без close-фрейма).
+const STALE = 30000;
+const HOST_GRACE = 15000;  // столько ждём ведущего, потом ведущим становится первый игрок в сети
+const LOBBY_DROP = 30000;  // в лобби отвалившийся игрок исчезает из списка через это время
 const clean = (s, n) => String(s ?? '').replace(/[\u0000-\u001f]/g, ' ').trim().slice(0, n);
 const clone = x => JSON.parse(JSON.stringify(x));
 const MODES = ['box', 'owl', 'lark', 'mixed'];
@@ -58,8 +63,45 @@ export class Room extends DurableObject {
     let msg; try { msg = JSON.parse(raw); } catch { return; }
     await this.handle(ws, msg);
   }
-  async webSocketClose(ws, code, reason) { try { ws.close(code, reason); } catch {} this.broadcast(ws); }
-  async webSocketError(ws) { this.broadcast(ws); }
+  async webSocketClose(ws, code, reason) { try { ws.close(code, reason); } catch {} await this.presence(ws); }
+  async webSocketError(ws) { await this.presence(ws); }
+
+  // Пересчитать, кто в сети; если что-то поменялось — сохранить и разослать всем
+  async presence(exclude) {
+    if (!this.g) return;
+    if (this.sweep(exclude)) { await this.save(); this.broadcast(exclude); }
+  }
+
+  sweep(exclude) {
+    const g = this.g, now = Date.now(), on = this.online(exclude);
+    let ch = false;
+    g.off = g.off || {};
+    for (const p of g.players) {
+      if (on.has(p.id)) { if (g.off[p.id]) { delete g.off[p.id]; ch = true; } }
+      // замолчавший сокет считаем ушедшим с момента последнего сообщения, закрытый — с текущего момента
+      else if (!g.off[p.id]) { g.off[p.id] = this.lastSeen[p.id] || now; ch = true; }
+    }
+    if (g.phase === 'lobby') {
+      const keep = g.players.filter(p => !g.off[p.id] || now - g.off[p.id] < LOBBY_DROP);
+      if (keep.length !== g.players.length) {
+        for (const p of g.players) if (!keep.includes(p)) this.forget(p.id);
+        g.players = keep; ch = true;
+      }
+    }
+    const hostHere = g.players.some(p => p.id === g.host);
+    if (!on.has(g.host) && (!hostHere || now - (g.off[g.host] || 0) >= HOST_GRACE)) {
+      const nh = g.players.find(p => on.has(p.id));
+      if (nh && nh.id !== g.host) { g.host = nh.id; ch = true; }
+    }
+    // все, кто в сети, уже сдали ответы — закрываем приём
+    if (g.phase === 'write' && on.size && g.players.filter(p => on.has(p.id)).every(p => g.submitted[p.id])) { this.endWrite(); ch = true; }
+    return ch;
+  }
+
+  forget(pid) {
+    const g = this.g;
+    delete g.scores[pid]; delete g.answers[pid]; delete g.submitted[pid]; if (g.off) delete g.off[pid];
+  }
 
   async alarm() {
     const g = this.g;
@@ -80,11 +122,18 @@ export class Room extends DurableObject {
   }
 
   online(exclude) {
-    const s = new Set();
+    const s = new Set(), now = Date.now();
+    this.lastSeen = {};
     for (const w of this.ctx.getWebSockets()) {
-      if (w === exclude) continue;
+      if (w === exclude) {
+        const a = w.deserializeAttachment();
+        if (a?.pid) this.lastSeen[a.pid] = Math.max(this.lastSeen[a.pid] || 0, a.seen || 0);
+        continue;
+      }
       const a = w.deserializeAttachment();
-      if (a?.pid) s.add(a.pid);
+      if (!a?.pid) continue;
+      if (now - (a.seen || 0) > STALE) { this.lastSeen[a.pid] = Math.max(this.lastSeen[a.pid] || 0, a.seen || 0); try { w.close(4001, 'stale'); } catch {} continue; }
+      s.add(a.pid);
     }
     return s;
   }
@@ -94,8 +143,12 @@ export class Room extends DurableObject {
 
   async handle(ws, msg) {
     if (msg.t === 'hello') return this.hello(ws, msg);
-    const g = this.g, pid = ws.deserializeAttachment()?.pid;
-    if (!g || !pid || !g.players.some(p => p.id === pid)) return;
+    const att = ws.deserializeAttachment();
+    if (att) { att.seen = Date.now(); ws.serializeAttachment(att); }
+    const g = this.g, pid = att?.pid;
+    if (!g || !pid) return;
+    if (!g.players.some(p => p.id === pid)) { try { ws.send('{"t":"rehello"}'); } catch {} return; }
+    if (msg.t === 'ping') { try { ws.send('{"t":"pong"}'); } catch {} return this.presence(); }
     const host = g.host === pid;
     let quiet = false;
 
@@ -166,6 +219,16 @@ export class Room extends DurableObject {
       }
       case 'lobby': if (!host || g.phase !== 'final') return; g.phase = 'lobby'; g.hist = []; g.round = 0; break;
       case 'claimHost': if (this.online().has(g.host)) return; g.host = pid; break;
+      case 'leave': {
+        g.players = g.players.filter(p => p.id !== pid);
+        this.forget(pid);
+        ws.serializeAttachment({ pid: null });
+        if (host) { const on = this.online(ws); g.host = g.players.find(p => on.has(p.id))?.id || g.players[0]?.id || null; }
+        try { ws.close(1000, 'left'); } catch {}
+        this.sweep(ws);
+        await this.save(); this.broadcast(ws);
+        return;
+      }
       case 'kick': {
         if (!host || msg.pid === pid) return;
         g.players = g.players.filter(p => p.id !== msg.pid);
@@ -195,7 +258,9 @@ export class Room extends DurableObject {
       if (g.phase !== 'lobby') g.scores[pid] = g.scores[pid] || 0;
     } else if (name !== p.name && !taken(name)) p.name = name;
     if (!g.host || !g.players.some(x => x.id === g.host)) g.host = pid;
-    ws.serializeAttachment({ pid });
+    ws.serializeAttachment({ pid, seen: Date.now() });
+    if (g.off) delete g.off[pid];
+    this.sweep();
     await this.save();
     this.broadcast();
   }
