@@ -4,10 +4,18 @@ const app = $('#app'), top = $('#st'), banner = $('#banner');
 const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 const pl = (n, a, b, c) => { const m = n % 10, h = n % 100; return m === 1 && h !== 11 ? a : m >= 2 && m <= 4 && (h < 12 || h > 14) ? b : c; };
 const MODES = {
-  match: { t: 'Совпадения', d: '+1 за каждого, у кого есть такой же ответ' },
-  unique: { t: 'Несовпадения', d: '+1 за каждый ответ, которого больше ни у кого нет' },
-  mixed: { t: 'Вперемешку', d: 'Режим выпадает случайно в каждом раунде и виден до ответа' },
+  box: { t: 'Как в коробке', d: 'По кругу: совы, жаворонки, блиц' },
+  owl: { t: 'Только совы', d: 'Каждый раунд пишем самые очевидные ответы' },
+  lark: { t: 'Только жаворонки', d: 'Каждый раунд пишем то, до чего другие не додумаются' },
+  mixed: { t: 'Вперемешку', d: 'Тип раунда выпадает случайно и виден до ответа' },
 };
+const RT = {
+  owl: { t: 'Совы', d: '+1 за каждого, у кого есть такой же ответ' },
+  lark: { t: 'Жаворонки', d: '+1 за каждый ответ, которого больше ни у кого нет' },
+  blitz: { t: 'Блиц', d: 'Шесть категорий, на каждую один ответ. +1 за каждого, кто ответил так же' },
+};
+const rtOf = r => r.rtype || (r.mode === 'unique' || r.rmode === 'unique' ? 'lark' : 'owl');
+const catsOf = r => r.cats || (r.cat ? [r.cat] : []);
 const LS = {
   get(k, d) { try { return localStorage.getItem(k) ?? d; } catch { return d; } },
   set(k, v) { try { localStorage.setItem(k, v); } catch {} },
@@ -54,7 +62,7 @@ const isHost = () => S && S.host === S.me;
 const hostName = () => esc(S.players.find(p => p.id === S.host)?.name || '?');
 const pname = id => esc(S.players.find(p => p.id === id)?.name || 'ушёл');
 const left = () => S.deadline ? Math.max(0, Math.ceil((S.deadline - (Date.now() + offset)) / 1000)) : null;
-const catCard = () => `<div class="cat"><span class="badge m-${S.rmode}">${MODES[S.rmode].t}</span><h2>${esc(S.cat)}</h2><p>${MODES[S.rmode].d}</p>${S.phase === 'write' && S.deadline ? `<div class="timer" id="timer"><span id="tleft">${left()}</span> с</div>` : ''}</div>`;
+const catCard = () => `<div class="cat"><span class="badge m-${rtOf(S)}">${RT[rtOf(S)].t}</span><h2>${rtOf(S) === 'blitz' ? 'Блиц' : esc(catsOf(S)[0])}</h2><p>${RT[rtOf(S)].d}</p>${S.phase === 'write' && S.deadline ? `<div class="timer" id="timer"><span id="tleft">${left()}</span> с</div>` : ''}</div>`;
 const rows = p => `<div class="rows">${S.players.map(x => [x.name, p[x.id] || 0]).sort((a, b) => b[1] - a[1]).map(([n, v]) => `<span>${esc(n)}<b>+${v}</b></span>`).join('')}</div>`;
 function board() {
   const arr = S.players.map(p => [p.name, p.score]).sort((a, b) => b[1] - a[1]), mx = Math.max(1, ...arr.map(a => a[1]));
@@ -106,27 +114,28 @@ function vLobby() {
     ${h ? `
     <div class="modes">${Object.entries(MODES).map(([k, m]) => `<button class="mode ${s.mode === k ? 'on' : ''}" data-set="mode" data-v="${k}" aria-pressed="${s.mode === k}"><b>${m.t}</b><span>${m.d}</span></button>`).join('')}</div>
     <div class="opts">
-      <label>Раундов</label>${seg('rounds', [[3, '3'], [5, '5'], [8, '8'], [10, '10']], s.rounds)}
-      <label>Ответов за ход</label>${seg('per', [[1, '1'], [3, '3'], [5, '5']], s.per)}
+      <label>Раундов</label>${seg('rounds', [[3, '3'], [6, '6'], [9, '9'], [12, '12']], s.rounds)}
+      <label>Ответов у сов и жаворонков</label>${seg('per', [[1, '1'], [3, '3'], [5, '5']], s.per)}
       <label>Время на ответы</label>${seg('timer', [[0, 'Без таймера'], [60, '60 с'], [90, '90 с'], [120, '2 мин']], s.timer)}
     </div>
     <h3 style="margin-top:20px">Свои категории</h3>
     <textarea id="custom" data-keep rows="3" placeholder="По одной на строку, например: Что Вика берёт в отпуск">${esc(s.custom)}</textarea>
     <p class="hint">Перемешаются со встроенными.</p>` : `
-    <ul class="summary"><li>Режим: <b>${MODES[s.mode].t}</b>. ${MODES[s.mode].d}</li><li>Раундов: <b>${s.rounds}</b>, ответов за ход: <b>${s.per}</b></li><li>Время на ответы: <b>${s.timer ? s.timer + ' с' : 'без таймера'}</b></li>${s.custom.trim() ? `<li>Есть свои категории: ${s.custom.split('\n').filter(x => x.trim()).length}</li>` : ''}</ul>
+    <ul class="summary"><li>Режим: <b>${MODES[s.mode].t}</b>. ${MODES[s.mode].d}</li><li>Раундов: <b>${s.rounds}</b>, ответов у сов и жаворонков: <b>${s.per}</b>, в блице по одному на категорию</li><li>Время на ответы: <b>${s.timer ? s.timer + ' с' : 'без таймера'}</b></li>${s.custom.trim() ? `<li>Есть свои категории: ${s.custom.split('\n').filter(x => x.trim()).length}</li>` : ''}</ul>
     <p class="hint">Настройки меняет ведущий (${hostName()}).</p>`}
   </div></section>
   <div class="go"><p class="err">${esc(err)}</p>${hostOnly(`<button class="btn big" data-act="start" ${S.players.length < 3 ? 'disabled' : ''}>Начать игру</button>`, `Ждём, когда ${hostName()} начнёт игру`)}</div>`;
 }
 
 function vWrite() {
-  const m = me(), done = m?.done, per = S.settings.per;
+  const m = me(), done = m?.done, blitz = rtOf(S) === 'blitz', per = blitz ? S.cats.length : S.settings.per;
   const vals = S.mine || [];
+  const field = i => `<input class="ans" id="ans${i}" data-keep maxlength="40" autocomplete="off" placeholder="${blitz ? 'Ответ' : per > 1 ? 'Ответ ' + (i + 1) : 'Ответ'}" aria-label="${blitz ? esc(S.cats[i]) : 'Ответ ' + (i + 1)}" value="${esc(vals[i] || '')}" ${done ? 'disabled' : ''}>`;
   const ready = S.players.filter(p => p.done).length;
   return `<section>${catCard()}
   <div class="wr">
-    <form class="card af" id="ansf"><h3>${done ? 'Ответы сданы' : per > 1 ? `Напиши ${per} ${pl(per, 'ответ', 'ответа', 'ответов')}` : 'Твой ответ'}</h3>
-      ${Array.from({ length: per }, (_, i) => `<input class="ans" id="ans${i}" data-keep maxlength="40" autocomplete="off" placeholder="${per > 1 ? 'Ответ ' + (i + 1) : 'Ответ'}" aria-label="Ответ ${i + 1}" value="${esc(vals[i] || '')}" ${done ? 'disabled' : ''}>`).join('')}
+    <form class="card af" id="ansf"><h3>${done ? 'Ответы сданы' : blitz ? 'По одному ответу на категорию' : per > 1 ? `Напиши ${per} ${pl(per, 'ответ', 'ответа', 'ответов')}` : 'Твой ответ'}</h3>
+      ${Array.from({ length: per }, (_, i) => blitz ? `<label class="bl" for="ans${i}">${esc(S.cats[i])}</label>${field(i)}` : field(i)).join('')}
       ${done ? `<button class="ghost" type="button" data-act="unsubmit">Изменить ответы</button>` : `<button class="btn big">Готово</button>`}
       <p class="hint">Остальные не видят твои ответы до конца раунда.${S.deadline ? ' Когда время выйдет, засчитается то, что успел написать.' : ''}</p>
     </form>
@@ -139,9 +148,12 @@ function vWrite() {
 
 function vGroup() {
   const h = isHost(), byId = Object.fromEntries(S.ans.map(a => [a.id, a]));
+  const blitz = rtOf(S) === 'blitz', selCi = sel ? byId[sel]?.ci || 0 : null;
   const gs = S.groups.map((g, gi) => {
-    const k = new Set(g.map(id => byId[id].pid)).size, v = S.gv[gi];
-    return `<div class="grp ${h && sel && !g.includes(sel) ? 'target' : ''}" data-g="${gi}" ${h && sel ? 'tabindex="0" role="button"' : ''}>
+    const k = new Set(g.map(id => byId[id].pid)).size, v = S.gv[gi], ci = S.gci ? S.gci[gi] : 0;
+    const head = blitz && (gi === 0 || S.gci[gi - 1] !== ci) ? `<h3 class="ghd">${esc(S.cats[ci])}</h3>` : '';
+    const can = h && sel && !g.includes(sel) && ci === selCi;
+    return `${head}<div class="grp ${can ? 'target' : ''}" data-g="${gi}" ${can ? 'tabindex="0" role="button"' : ''}>
       <div class="gh"><span>${k} ${pl(k, 'игрок', 'игрока', 'игроков')}</span><b class="${v ? 'plus' : 'zero'}">${v ? '+' + v : '0'}</b></div>
       <div class="chips">${g.map(id => `<button class="chip ${h ? '' : 'ro'} ${sel === id ? 'sel' : ''}" ${h ? `data-a="${esc(id)}" aria-pressed="${sel === id}"` : 'tabindex="-1"'}><span>${esc(byId[id].text)}</span><small>${pname(byId[id].pid)}</small></button>`).join('')}</div></div>`;
   }).join('');
@@ -169,7 +181,7 @@ function vFinal() {
   <div class="win"><p>${win.length > 1 ? 'Ничья' : 'Победа'}</p><h2>${win.join(' и ')}</h2><p>${topS} ${pl(topS, 'очко', 'очка', 'очков')}</p></div>
   <div class="card"><h3>Итоговый счёт</h3>${board()}</div>
   <div class="card"><h3>По раундам</h3><div class="scroll"><table><thead><tr><th>Раунд</th><th>Категория</th>${S.players.map(p => `<th>${esc(p.name)}</th>`).join('')}</tr></thead>
-  <tbody>${S.hist.map(r => `<tr><td>${r.r}<span class="badge sm m-${r.mode}">${MODES[r.mode].t}</span></td><td>${esc(r.cat)}</td>${S.players.map(p => `<td>${r.p[p.id] || 0}</td>`).join('')}</tr>`).join('')}</tbody></table></div></div>
+  <tbody>${S.hist.map(r => `<tr><td>${r.r}<span class="badge sm m-${rtOf(r)}">${RT[rtOf(r)].t}</span></td><td>${esc(rtOf(r) === 'blitz' ? catsOf(r).join(', ') : catsOf(r)[0])}</td>${S.players.map(p => `<td>${r.p[p.id] || 0}</td>`).join('')}</tr>`).join('')}</tbody></table></div></div>
   <div class="go">${hostOnly(`<button class="ghost" data-act="lobby">В лобби</button><button class="btn big" data-act="start">Сыграть ещё</button>`, 'Новую игру запустит ведущий')}</div></section>`;
 }
 
@@ -247,10 +259,11 @@ document.addEventListener('click', e => {
   if ((el = t.closest('[data-a]'))) {
     // ответ уже выбран, а нажали на ответ в другой группе — значит, переносим туда
     const gi = S.groups.findIndex(g => g.includes(el.dataset.a));
-    if (sel && !S.groups[gi].includes(sel)) { send({ t: 'move', aid: sel, to: gi }); sel = null; render(); return; }
+    const ciOf = id => S.ans.find(a => a.id === id)?.ci || 0;
+    if (sel && !S.groups[gi].includes(sel) && ciOf(sel) === ciOf(el.dataset.a)) { send({ t: 'move', aid: sel, to: gi }); sel = null; render(); return; }
     sel = sel === el.dataset.a ? null : el.dataset.a; render(); return;
   }
-  if ((el = t.closest('[data-g]')) && sel && isHost()) { const to = el.dataset.g === 'new' ? 'new' : +el.dataset.g; send({ t: 'move', aid: sel, to }); sel = null; render(); return; }
+  if ((el = t.closest('[data-g]')) && sel && isHost() && (el.dataset.g === 'new' || el.classList.contains('target'))) { const to = el.dataset.g === 'new' ? 'new' : +el.dataset.g; send({ t: 'move', aid: sel, to }); sel = null; render(); return; }
   if ((el = t.closest('[data-act]')) && ACT[el.dataset.act]) { e.preventDefault(); ACT[el.dataset.act](); }
 });
 document.addEventListener('keydown', e => {

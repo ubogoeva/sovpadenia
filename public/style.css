@@ -12,7 +12,7 @@ button:disabled{opacity:.5;cursor:default}
 .btn{background:var(--y);color:var(--yi)}
 .ghost{background:transparent;color:inherit;box-shadow:inset 0 0 0 2px currentColor}
 .badge{display:inline-block;border-radius:999px;padding:4px 12px;font-weight:700;font-size:14px}
-.m-match{background:var(--y);color:var(--yi)}.m-unique{background:var(--p);color:#fff}
+.m-owl,.m-match{background:var(--y);color:var(--yi)}.m-lark,.m-unique{background:var(--p);color:#fff}.m-blitz{background:#fff;color:#2b47d6}
 .scroll{overflow-x:auto}
 .hint{color:var(--soft);font-size:14px;margin:10px 0 0}
 .err{color:var(--y);font-weight:700;margin:0;min-height:1.5em}
@@ -118,3 +118,5 @@ table{border-collapse:collapse;width:100%}
 td,th{padding:8px 10px;border-bottom:1px solid var(--line);text-align:left;white-space:nowrap}
 th{font-size:14px;color:var(--soft);font-weight:500}
 .badge.sm{font-size:12px;padding:2px 8px;margin-left:4px}
+.ghd{grid-column:1/-1;color:#fff;font-size:20px;margin:14px 0 0}
+.bl{font-weight:700;font-size:15px;margin:6px 0 -4px}
