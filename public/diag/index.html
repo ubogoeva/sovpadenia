@@ -1,0 +1,126 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Совпадения — проверка связи</title>
+<style>
+:root{color-scheme:light dark;--bg:light-dark(#2b47d6,#0f1747);--card:light-dark(#fff,#1c2667);--ink:light-dark(#14183a,#eef0ff);--soft:light-dark(#5a5f86,#aab0e0);--tint:light-dark(#eef1ff,#26327a);--y:#ffd23f;--p:#ff4f81;--ok:#2fd18b}
+*{box-sizing:border-box;min-width:0}
+body{margin:0;background:var(--bg);color:#fff;font:16px/1.5 system-ui,-apple-system,sans-serif}
+main{max-width:720px;margin:0 auto;padding:24px 16px 48px}
+h1{margin:0 0 6px;font-size:32px;line-height:1.1;color:var(--y)}
+.card{background:var(--card);color:var(--ink);border-radius:20px;padding:18px;margin-top:16px}
+.row{display:grid;grid-template-columns:28px minmax(0,1fr);gap:8px;padding:8px 0;border-bottom:1px solid var(--tint)}
+.row:last-child{border:0}
+.row small{display:block;color:var(--soft);overflow-wrap:anywhere}
+.st{font-weight:800}.ok{color:var(--ok)}.bad{color:var(--p)}.wait{color:var(--soft)}
+button{font:inherit;font-weight:700;border:0;border-radius:14px;min-height:48px;padding:10px 20px;background:var(--y);color:#1b1a10;cursor:pointer}
+textarea{width:100%;min-height:180px;border-radius:12px;border:2px solid var(--tint);background:var(--tint);color:var(--ink);font:13px/1.4 ui-monospace,Menlo,monospace;padding:10px}
+.bar{display:flex;gap:10px;flex-wrap:wrap;margin-top:12px;align-items:center}
+a{color:var(--y)}
+</style>
+</head>
+<body>
+<main>
+  <h1>Проверка связи</h1>
+  <p>Страница сама проверит, доходят ли до тебя файлы игры и соединение с сервером. Когда закончит, нажми «Скопировать отчёт» и пришли его тому, кто чинит.</p>
+  <div class="card" id="list"></div>
+  <div class="card">
+    <textarea id="rep" readonly aria-label="Отчёт">Проверяем…</textarea>
+    <div class="bar"><button id="copy">Скопировать отчёт</button><button id="again" style="background:var(--tint);color:var(--ink)">Проверить ещё раз</button><a href="/">На главную</a></div>
+  </div>
+</main>
+<script>
+{
+const list = document.getElementById('list'), rep = document.getElementById('rep');
+const esc = s => String(s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+let res = [];
+const draw = () => {
+  list.innerHTML = res.map(r => `<div class="row"><span class="st ${r.s}">${r.s === 'ok' ? '✓' : r.s === 'bad' ? '✗' : '…'}</span><div>${esc(r.t)}<small>${esc(r.d || '')}</small></div></div>`).join('');
+  rep.value = ['Совпадения, диагностика', new Date().toString(), location.href, navigator.userAgent, '']
+    .concat(res.map(r => `[${r.s === 'ok' ? 'OK' : r.s === 'bad' ? 'FAIL' : '..'}] ${r.t}: ${r.d || ''}`)).join('\n');
+};
+const step = (t) => { const r = { t, s: 'wait', d: '' }; res.push(r); draw(); return { ok: d => { r.s = 'ok'; r.d = d; draw(); }, bad: d => { r.s = 'bad'; r.d = d; draw(); } }; };
+const ms = t0 => Math.round(performance.now() - t0) + ' мс';
+const withTimeout = (p, t) => Promise.race([p, new Promise((_, rej) => setTimeout(() => rej(new Error('нет ответа за ' + t / 1000 + ' с')), t))]);
+
+async function file(path) {
+  const s = step('Файл ' + path), t0 = performance.now();
+  try {
+    const r = await withTimeout(fetch(path + (path.includes('?') ? '&' : '?') + 'diag=' + Date.now(), { cache: 'no-store' }), 15000);
+    const len = +r.headers.get('content-length') || null;
+    const body = await withTimeout(r.text(), 15000);
+    const bytes = new TextEncoder().encode(body).length;
+    if (!r.ok) return s.bad(`HTTP ${r.status}`);
+    if (len && bytes < len) return s.bad(`пришло ${bytes} из ${len} байт: загрузка обрывается`);
+    s.ok(`HTTP ${r.status}, ${bytes} байт, ${ms(t0)}`);
+    return body;
+  } catch (e) { s.bad(String(e.message || e)); }
+}
+
+async function version() {
+  const s = step('Версия сервера'), t0 = performance.now();
+  try {
+    const r = await withTimeout(fetch('/version?diag=' + Date.now(), { cache: 'no-store' }), 10000);
+    if (r.status === 404) return s.bad('не отвечает: на сервере старая версия игры, нужен деплой');
+    const j = await r.json();
+    s.ok(`${j.version}, дата-центр ${j.colo || '?'}, страна ${j.country || '?'}, ${ms(t0)}`);
+  } catch (e) { s.bad(String(e.message || e)); }
+}
+
+function socket() {
+  return new Promise(done => {
+    const s = step('Соединение с комнатой (WebSocket)'), t0 = performance.now();
+    const code = 'DG' + Math.random().toString(36).slice(2, 6).toUpperCase();
+    const pid = 'diag-' + Math.random().toString(36).slice(2);
+    let ws, opened = false, got = false, fin = false, rtts = [], pingAt = 0;
+    const finish = (ok, d) => { if (fin) return; fin = true; clearTimeout(tm); try { ws && ws.readyState === 1 && ws.send(JSON.stringify({ t: 'leave' })); ws && ws.close(); } catch {} ok ? s.ok(d) : s.bad(d); done(); };
+    const tm = setTimeout(() => finish(false, !opened ? 'не открылось за 12 с: сеть или браузер не пускают WebSocket' : !got ? 'открылось, но сервер не ответил на вход в комнату' : 'сервер перестал отвечать на ping'), 12000);
+    try { ws = new WebSocket((location.protocol === 'https:' ? 'wss' : 'ws') + '://' + location.host + '/ws/' + code); }
+    catch (e) { return finish(false, 'не удалось создать: ' + e.message); }
+    ws.onopen = () => { opened = true; s.d = 'открыто за ' + ms(t0); ws.send(JSON.stringify({ t: 'hello', pid, name: 'diag', code })); };
+    ws.onmessage = e => {
+      let m; try { m = JSON.parse(e.data); } catch { return; }
+      if (m.t === 'state' && !got) { got = true; pingAt = performance.now(); ws.send('{"t":"ping"}'); }
+      else if (m.t === 'pong') {
+        rtts.push(Math.round(performance.now() - pingAt));
+        if (rtts.length < 3) { pingAt = performance.now(); ws.send('{"t":"ping"}'); }
+        else finish(true, `открыто и вход в комнату за ${ms(t0)}, ping ${rtts.join(' / ')} мс`);
+      } else if (m.t === 'err') finish(false, 'сервер ответил ошибкой: ' + m.msg);
+    };
+    ws.onerror = () => { s.d = 'ошибка соединения'; };
+    ws.onclose = e => { finish(false, `закрыто сервером или сетью: код ${e.code}${e.reason ? ', ' + e.reason : ''}${opened ? '' : ' (так и не открылось)'}`); };
+  });
+}
+
+function env() {
+  const s = step('Браузер');
+  let ls = 'есть';
+  try { localStorage.setItem('sv-diag', '1'); localStorage.removeItem('sv-diag'); } catch { ls = 'недоступен'; }
+  const inApp = /Telegram|Instagram|FBAN|FBAV|Line\/|VKClient/i.test(navigator.userAgent);
+  const d = `онлайн: ${navigator.onLine ? 'да' : 'нет'}, localStorage: ${ls}${inApp ? ', открыто во встроенном браузере приложения' : ''}, экран ${screen.width}×${screen.height}`;
+  ls === 'есть' ? s.ok(d) : s.bad(d + ' — игрок не сможет вернуться в игру после перезагрузки');
+}
+
+async function run() {
+  res = []; draw();
+  env();
+  await version();
+  await file('/');
+  const js = await file('/app.js?v=4');
+  if (js) { const s = step('Скрипт игры целиком'); /render\(\);\s*if \(codeFromUrl/.test(js) ? s.ok('конец файла на месте') : s.bad('файл обрезан или старый'); }
+  await file('/style.css?v=4');
+  await socket();
+  const bad = res.filter(r => r.s === 'bad').length;
+  const s = step('Итог'); bad ? s.bad(`проблем: ${bad}`) : s.ok('всё в порядке, игра должна работать');
+}
+document.getElementById('copy').onclick = e => {
+  Promise.resolve(navigator.clipboard && navigator.clipboard.writeText(rep.value)).then(() => { e.target.textContent = 'Скопировано'; }, () => { rep.select(); e.target.textContent = 'Выделено, скопируй'; });
+};
+document.getElementById('again').onclick = run;
+run();
+}
+</script>
+</body>
+</html>

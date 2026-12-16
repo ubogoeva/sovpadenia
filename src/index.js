@@ -1,6 +1,8 @@
 import { DurableObject } from 'cloudflare:workers';
 import { DECKS, blitzDeck, autoGroup, groupValue, points, shuffle } from './game.js';
 
+const VERSION = '2026-12-16.4';
+
 // Воркер: статика из public/, WebSocket /ws/КОД уходит в комнату (Durable Object на код).
 export default {
   async fetch(req, env) {
@@ -10,6 +12,7 @@ export default {
       if (req.headers.get('Upgrade') !== 'websocket') return new Response('Expected WebSocket', { status: 426 });
       return env.ROOMS.get(env.ROOMS.idFromName(m[1].toUpperCase())).fetch(req);
     }
+    if (url.pathname === '/version') return Response.json({ version: VERSION, colo: req.cf?.colo || null, country: req.cf?.country || null });
     return env.ASSETS.fetch(req);
   },
 };

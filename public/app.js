@@ -34,6 +34,8 @@ let code = null, ws = null, S = null, offset = 0, retry = 0, sel = null, err = '
 function connect() {
   if (!code) return;
   const proto = location.protocol === 'https:' ? 'wss' : 'ws';
+  if (!S && !waitSince) waitSince = Date.now();
+  tries++;
   const sock = new WebSocket(`${proto}://${location.host}/ws/${code}`);
   ws = sock;
   sock.onopen = () => { retry = 0; lastRx = Date.now(); send({ t: 'hello', pid, name: myName, code }); render(); };
@@ -44,7 +46,7 @@ function connect() {
     if (m.t === 'state') {
       offset = m.now - Date.now();
       if (S && (S.phase !== m.phase || S.round !== m.round)) sel = null;
-      S = m; render();
+      S = m; waitSince = 0; tries = 0; render();
     } else if (m.t === 'err') showErr(m.msg);
   };
   sock.onclose = e => {
@@ -97,7 +99,14 @@ function vHome() {
 </form>`;
 }
 
-function vWait() { return `<div class="cat"><h2>Подключаемся к комнате ${esc(code)}…</h2></div>`; }
+let waitSince = 0, tries = 0;
+function vWait() {
+  const long = waitSince && Date.now() - waitSince > 8000;
+  return `<div class="cat"><h2>Подключаемся к комнате ${esc(code)}…</h2>
+  ${err ? `<p class="err" style="margin-top:12px">${esc(err)}</p>` : ''}
+  ${long ? `<p style="margin-top:16px">Что-то долго. Попыток: ${tries}. <a href="/diag" style="color:var(--y)">Проверить связь</a> или <a href="#" data-act="leave" style="color:var(--y)">вернуться на главную</a>.</p>` : ''}</div>`;
+}
+setInterval(() => { if (code && !S) render(); }, 3000);
 
 function vLobby() {
   const s = S.settings, h = isHost(), link = `${location.origin}${location.pathname}?r=${S.code}`;
