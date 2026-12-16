@@ -1,5 +1,5 @@
 import { DurableObject } from 'cloudflare:workers';
-import { CATS, autoGroup, groupValue, points, shuffle } from './game.js';
+import { DECKS, autoGroup, groupValue, points, shuffle } from './game.js';
 
 // Воркер: статика из public/, WebSocket /ws/КОД уходит в комнату (Durable Object на код).
 export default {
@@ -24,7 +24,7 @@ function newGame(code) {
   return {
     code, host: null, phase: 'lobby', players: [], scores: {},
     settings: { mode: 'match', rounds: 5, per: 5, timer: 90, custom: '' },
-    deck: [], round: 0, rmode: 'match', cat: '', deadline: null,
+    decks: null, used: [], round: 0, rmode: 'match', cat: '', deadline: null,
     answers: {}, submitted: {}, ans: [], groups: [], auto: [], hist: [], touched: Date.now(),
   };
 }
@@ -102,7 +102,11 @@ export class Room extends DurableObject {
         if (!host || !['lobby', 'final'].includes(g.phase)) return;
         if (g.players.length < 3) return this.err(ws, 'Нужно хотя бы три игрока');
         const own = g.settings.custom.split('\n').map(s => clean(s, 80)).filter(Boolean);
-        g.deck = shuffle([...new Set([...own, ...CATS])]);
+        g.decks = {
+          match: shuffle([...new Set([...own, ...DECKS.match, ...DECKS.both])]),
+          unique: shuffle([...new Set([...own, ...DECKS.unique, ...DECKS.both])]),
+        };
+        g.used = [];
         g.scores = Object.fromEntries(g.players.map(p => [p.id, 0]));
         g.hist = []; g.round = 0;
         this.nextRound();
@@ -184,8 +188,14 @@ export class Room extends DurableObject {
   nextRound() {
     const g = this.g, S = g.settings;
     g.round++;
-    g.cat = g.deck[(g.round - 1) % g.deck.length];
     g.rmode = S.mode === 'mixed' ? (Math.random() < 0.5 ? 'match' : 'unique') : S.mode;
+    // категория из колоды под режим раунда, без повторов за игру
+    if (!g.decks) g.decks = { match: shuffle([...DECKS.match, ...DECKS.both]), unique: shuffle([...DECKS.unique, ...DECKS.both]) };
+    if (!g.used) g.used = [];
+    const deck = g.decks[g.rmode];
+    let c = deck.find(x => !g.used.includes(x));
+    if (!c) { g.used = []; c = deck[0]; }
+    g.used.push(c); g.cat = c;
     g.answers = {}; g.submitted = {}; g.ans = []; g.groups = []; g.auto = [];
     g.deadline = S.timer ? Date.now() + S.timer * 1000 : null;
     g.phase = 'write';
