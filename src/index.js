@@ -1,7 +1,7 @@
 import { DurableObject } from 'cloudflare:workers';
-import { DECKS, blitzDeck, autoGroup, groupValue, points, shuffle } from './game.js';
+import { DECKS, NEED, parseSet, pick, autoGroup, groupValue, points } from './game.js';
 
-const VERSION = '2026-12-16.4';
+const VERSION = '2026-12-17.1';
 
 // Воркер: статика из public/, WebSocket /ws/КОД уходит в комнату (Durable Object на код).
 export default {
@@ -18,7 +18,10 @@ export default {
 };
 
 const MAX_PLAYERS = 12;
-const ROOM_TTL = 3 * 24 * 3600 * 1000; // комната без активности стирается через 3 дня
+const ROOM_TTL = 3 * 24 * 3600 * 1000; // запасной предел: комната без активности стирается через 3 дня
+const EMPTY_CLOSE = 10 * 60 * 1000;     // все ушли больше 10 минут назад — комната закрыта, старые ссылки ведут на главную
+const COUNTDOWN = 3500;                 // отсчёт 3-2-1 перед раундом
+const USED_MAX = 3000;                  // сколько сыгранных категорий помнит комната
 // Присутствие: клиент шлёт ping раз в 10 с. Сокет без сообщений 30 с считаем мёртвым
 // (телефон уснул, сеть пропала, вкладку закрыли без close-фрейма).
 const STALE = 30000;
@@ -36,15 +39,17 @@ function migrate(g) {
   if (old[g.settings.mode]) g.settings.mode = old[g.settings.mode];
   if (![3, 6, 9, 12].includes(g.settings.rounds)) g.settings.rounds = 6;
   if (!g.rtype) { g.rtype = g.rmode === 'unique' ? 'lark' : 'owl'; g.cats = g.cat ? [g.cat] : []; }
-  if (!g.decks?.blitz) g.decks = null;
+  delete g.decks; delete g.bi;
+  if (!Array.isArray(g.used)) g.used = [];
+  if (typeof g.settings.onlyOwn !== 'boolean') g.settings.onlyOwn = false;
   return g;
 }
 
 function newGame(code) {
   return {
     code, host: null, phase: 'lobby', players: [], scores: {},
-    settings: { mode: 'box', rounds: 6, per: 5, timer: 90, custom: '' },
-    decks: null, used: [], bi: 0, round: 0, rtype: 'owl', rmode: 'match', cats: [], cat: '', deadline: null,
+    settings: { mode: 'box', rounds: 6, per: 5, timer: 90, custom: '', onlyOwn: false },
+    used: [], round: 0, rtype: 'owl', rmode: 'match', cats: [], cat: '', deadline: null,
     answers: {}, submitted: {}, ans: [], groups: [], auto: [], hist: [], touched: Date.now(),
   };
 }
@@ -52,6 +57,7 @@ function newGame(code) {
 export class Room extends DurableObject {
   constructor(ctx, env) {
     super(ctx, env);
+    this.emptyClose = +env.EMPTY_CLOSE_MS || EMPTY_CLOSE; // в тестах можно укоротить
     ctx.blockConcurrencyWhile(async () => { this.g = migrate((await ctx.storage.get('g')) || null); });
   }
 
@@ -62,7 +68,7 @@ export class Room extends DurableObject {
   }
 
   async webSocketMessage(ws, raw) {
-    if (typeof raw !== 'string' || raw.length > 20000) return;
+    if (typeof raw !== 'string' || raw.length > 60000) return;
     let msg; try { msg = JSON.parse(raw); } catch { return; }
     await this.handle(ws, msg);
   }
@@ -96,6 +102,9 @@ export class Room extends DurableObject {
       const nh = g.players.find(p => on.has(p.id));
       if (nh && nh.id !== g.host) { g.host = nh.id; ch = true; }
     }
+    // комната опустела: засекаем время, через EMPTY_CLOSE она закроется
+    if (on.size === 0) { if (!g.emptySince) { g.emptySince = Math.max(...Object.values(this.lastSeen), 0) || now; ch = true; } }
+    else if (g.emptySince) { delete g.emptySince; ch = true; }
     // все, кто в сети, уже сдали ответы — закрываем приём
     if (g.phase === 'write' && on.size && g.players.filter(p => on.has(p.id)).every(p => g.submitted[p.id])) { this.endWrite(); ch = true; }
     return ch;
@@ -112,16 +121,28 @@ export class Room extends DurableObject {
     if (g.phase === 'write' && g.deadline && Date.now() >= g.deadline - 300) {
       this.endWrite(); await this.save(); this.broadcast(); return;
     }
-    if (Date.now() - g.touched > ROOM_TTL && this.online().size === 0) {
-      await this.ctx.storage.deleteAll(); this.g = null; return;
-    }
+    if (this.sweep()) await this.ctx.storage.put('g', g);
+    if (this.closed()) { await this.close(); return; }
     await this.armAlarm();
   }
 
+  // Комната закрыта: никого нет EMPTY_CLOSE (или очень давно не было активности)
+  closed() {
+    const g = this.g, now = Date.now();
+    if (!g || this.online().size) return false;
+    return now - (g.emptySince || g.touched) >= this.emptyClose || now - g.touched >= ROOM_TTL;
+  }
+  async close() {
+    for (const w of this.ctx.getWebSockets()) { try { w.send('{"t":"gone"}'); w.close(4004, 'closed'); } catch {} }
+    await this.ctx.storage.deleteAll();
+    this.g = null;
+  }
+
   async armAlarm() {
-    const g = this.g;
-    const t = g.phase === 'write' && g.deadline ? g.deadline : g.touched + ROOM_TTL;
-    await this.ctx.storage.setAlarm(t);
+    const g = this.g, ts = [g.touched + ROOM_TTL];
+    if (g.phase === 'write' && g.deadline) ts.push(g.deadline);
+    if (g.emptySince) ts.push(g.emptySince + this.emptyClose + 1000);
+    await this.ctx.storage.setAlarm(Math.min(...ts));
   }
 
   online(exclude) {
@@ -162,23 +183,22 @@ export class Room extends DurableObject {
         if (MODES.includes(s.mode)) S.mode = s.mode;
         if ([3, 6, 9, 12].includes(s.rounds)) S.rounds = s.rounds;
         if ([1, 3, 5].includes(s.per)) S.per = s.per;
-        if ([0, 60, 90, 120].includes(s.timer)) S.timer = s.timer;
-        if (typeof s.custom === 'string') S.custom = s.custom.slice(0, 4000);
+        if (Number.isInteger(s.timer) && (s.timer === 0 || (s.timer >= 10 && s.timer <= 900))) S.timer = s.timer;
+        if (typeof s.custom === 'string') S.custom = s.custom.slice(0, 30000);
+        if (typeof s.onlyOwn === 'boolean') S.onlyOwn = s.onlyOwn;
         break;
       }
       case 'start': {
         if (!host || !['lobby', 'final'].includes(g.phase)) return;
         if (g.players.length < 3) return this.err(ws, 'Нужно хотя бы три игрока');
-        const own = g.settings.custom.split('\n').map(s => clean(s, 80)).filter(Boolean);
-        g.decks = this.makeDecks(own);
-        g.used = []; g.bi = 0;
+        // сыгранные категории (g.used) не сбрасываем: в одной комнате они не повторяются и между играми
         g.scores = Object.fromEntries(g.players.map(p => [p.id, 0]));
         g.hist = []; g.round = 0;
         this.nextRound();
         break;
       }
       case 'answers': {
-        if (g.phase !== 'write') return;
+        if (g.phase !== 'write' || (g.startAt && Date.now() < g.startAt - 500)) return;
         const list = (Array.isArray(msg.list) ? msg.list : []).slice(0, g.rtype === 'blitz' ? g.cats.length : g.settings.per).map(s => clean(s, 40));
         const was = !!g.submitted[pid];
         g.answers[pid] = list;
@@ -248,7 +268,16 @@ export class Room extends DurableObject {
   async hello(ws, msg) {
     const pid = clean(msg.pid, 64), name = clean(msg.name, 16);
     if (!pid || !name) return this.err(ws, 'Нужно имя');
-    if (!this.g) this.g = newGame(clean(msg.code, 8).toUpperCase());
+    if (this.g && this.closed()) await this.close();
+    const create = msg.intent === 'create';
+    if (!this.g) {
+      // по старой ссылке в закрытую комнату не пускаем: новую комнату создаёт только кнопка «Создать»
+      if (!create) { try { ws.send('{"t":"gone"}'); ws.close(4004, 'closed'); } catch {} return; }
+      this.g = newGame(clean(msg.code, 8).toUpperCase());
+    } else if (create && !this.g.players.some(x => x.id === pid)) {
+      // случайный код совпал с чужой живой комнатой — клиент возьмёт другой
+      try { ws.send('{"t":"taken"}'); ws.close(4005, 'taken'); } catch {} return;
+    }
     const g = this.g;
     let p = g.players.find(x => x.id === pid);
     const taken = n => g.players.some(x => x.id !== pid && x.name.toLowerCase() === n.toLowerCase());
@@ -268,12 +297,13 @@ export class Room extends DurableObject {
     this.broadcast();
   }
 
-  makeDecks(own = []) {
-    return {
-      owl: shuffle([...new Set([...own, ...DECKS.owl])]),
-      lark: shuffle([...new Set([...own, ...DECKS.lark])]),
-      blitz: blitzDeck(),
-    };
+  // Колода для типа раунда: встроенная + свой набор, или только свой набор.
+  // Если своих категорий для этого типа не хватает, берём встроенную и помечаем раунд.
+  deck(rtype) {
+    const S = this.g.settings, own = parseSet(S.custom)[rtype];
+    if (S.onlyOwn && own.length >= NEED[rtype]) return { list: own, builtin: false };
+    if (S.onlyOwn) return { list: [...new Set([...own, ...DECKS[rtype]])], builtin: true };
+    return { list: [...new Set([...own, ...DECKS[rtype]])], builtin: false };
   }
 
   nextRound() {
@@ -281,20 +311,15 @@ export class Room extends DurableObject {
     g.round++;
     g.rtype = S.mode === 'box' ? BOX[(g.round - 1) % 3] : S.mode === 'mixed' ? BOX[Math.floor(Math.random() * 3)] : S.mode;
     g.rmode = scoring(g.rtype);
-    if (!g.decks) g.decks = this.makeDecks();
-    if (!g.used) g.used = [];
-    if (g.rtype === 'blitz') {
-      g.cats = g.decks.blitz[(g.bi++) % g.decks.blitz.length];
-    } else {
-      // без повторов за игру
-      const deck = g.decks[g.rtype];
-      let c = deck.find(x => !g.used.includes(x));
-      if (!c) { g.used = []; c = deck[0]; }
-      g.used.push(c); g.cats = [c];
-    }
+    // категории, которые в этой комнате ещё не выпадали; кончились — самые давние
+    const d = this.deck(g.rtype);
+    g.cats = pick(d.list, g.used, NEED[g.rtype]);
+    g.used = [...g.used.filter(x => !g.cats.includes(x)), ...g.cats].slice(-USED_MAX);
+    g.builtin = d.builtin;
     g.cat = g.cats.join(' · ');
     g.answers = {}; g.submitted = {}; g.ans = []; g.groups = []; g.auto = [];
-    g.deadline = S.timer ? Date.now() + S.timer * 1000 : null;
+    g.startAt = Date.now() + COUNTDOWN;
+    g.deadline = S.timer ? g.startAt + S.timer * 1000 : null;
     g.phase = 'write';
   }
 
@@ -316,8 +341,14 @@ export class Room extends DurableObject {
     const v = {
       t: 'state', now: Date.now(), me: pid, code: g.code, host: g.host, phase: g.phase, settings: g.settings,
       players: g.players.map(p => ({ id: p.id, name: p.name, online: on.has(p.id), score: g.scores[p.id] || 0, done: !!g.submitted[p.id] })),
-      round: g.round, rtype: g.rtype, rmode: g.rmode, cats: g.cats, deadline: g.deadline, hist: g.hist,
+      round: g.round, rtype: g.rtype, rmode: g.rmode, cats: g.cats, deadline: g.deadline, startAt: g.startAt || 0,
+      builtin: !!g.builtin, hist: g.hist,
     };
+    if (g.phase === 'lobby' || g.phase === 'final') {
+      // сколько категорий в своём наборе, чтобы ведущий видел, хватает ли их
+      const own = parseSet(g.settings.custom);
+      v.own = { owl: own.owl.length, lark: own.lark.length, blitz: own.blitz.length };
+    }
     if (g.phase === 'write') v.mine = g.answers[pid] || [];   // чужие ответы до раскрытия не уходят
     if (g.phase === 'group' || g.phase === 'result') {
       const byId = Object.fromEntries(g.ans.map(a => [a.id, a]));

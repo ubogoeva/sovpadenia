@@ -27,7 +27,7 @@ const codeFromUrl = () => (new URLSearchParams(location.search).get('r') || '').
 let pid = LS.get('sv-pid', null);
 if (!pid) { pid = crypto.randomUUID ? crypto.randomUUID() : Date.now() + '-' + Math.random().toString(36).slice(2); LS.set('sv-pid', pid); }
 let myName = LS.get('sv-name', '');
-let lastRx = 0;
+let lastRx = 0, intent = 'join';
 let code = null, ws = null, S = null, offset = 0, retry = 0, sel = null, err = '', lastKey = '', stopped = false, flushed = false, draftT = null, errT = null;
 
 /* соединение */
@@ -38,20 +38,23 @@ function connect() {
   tries++;
   const sock = new WebSocket(`${proto}://${location.host}/ws/${code}`);
   ws = sock;
-  sock.onopen = () => { retry = 0; lastRx = Date.now(); send({ t: 'hello', pid, name: myName, code }); render(); };
+  sock.onopen = () => { retry = 0; lastRx = Date.now(); send({ t: 'hello', pid, name: myName, code, intent }); render(); };
   sock.onmessage = e => {
     let m; try { m = JSON.parse(e.data); } catch { return; }
     lastRx = Date.now();
-    if (m.t === 'rehello') { send({ t: 'hello', pid, name: myName, code }); return; }
+    if (m.t === 'rehello') { send({ t: 'hello', pid, name: myName, code, intent: 'join' }); return; }
+    if (m.t === 'gone') { stopped = true; err = `Комната ${code} уже закрыта. Создай новую или проверь код.`; leave(); return; }
+    if (m.t === 'taken') { code = newCode(); history.replaceState(null, '', `?r=${code}`); reconnectNow(); return; }
     if (m.t === 'state') {
       offset = m.now - Date.now();
       if (S && (S.phase !== m.phase || S.round !== m.round)) sel = null;
-      S = m; waitSince = 0; tries = 0; render();
+      S = m; intent = 'join'; waitSince = 0; tries = 0; render();
     } else if (m.t === 'err') showErr(m.msg);
   };
   sock.onclose = e => {
     if (ws !== sock) return;
     if (e.code === 4000) { stopped = true; leave(); return; }
+    if (e.code === 4004 || e.code === 4005) return;
     if (stopped) return;
     render();
     setTimeout(connect, Math.min(8000, 400 * 2 ** retry++));
@@ -61,19 +64,40 @@ const send = o => { if (ws && ws.readyState === 1) ws.send(JSON.stringify(o)); }
 function showErr(m) { err = m; render(); clearTimeout(errT); errT = setTimeout(() => { err = ''; render(); }, 4500); }
 function leave() { const keep = err; code = null; S = null; if (ws) { const w = ws; ws = null; try { w.close(); } catch {} } history.replaceState(null, '', location.pathname); err = keep; render(); }
 
+/* звук: браузеры пускают звук только после нажатия, поэтому включаем его на первом касании */
+let actx = null, sound = LS.get('sv-sound', '1') === '1';
+function unlockAudio() {
+  if (!actx) { try { actx = new (window.AudioContext || window.webkitAudioContext)(); } catch { return; } }
+  if (actx.state === 'suspended') actx.resume().catch(() => {});
+}
+document.addEventListener('pointerdown', unlockAudio, true);
+document.addEventListener('keydown', unlockAudio, true);
+function beep(f, d) {
+  if (!sound || !actx) return;
+  try {
+    const t = actx.currentTime, o = actx.createOscillator(), g = actx.createGain();
+    o.type = 'sine'; o.frequency.value = f;
+    g.gain.setValueAtTime(0.0001, t); g.gain.exponentialRampToValueAtTime(0.35, t + 0.01); g.gain.exponentialRampToValueAtTime(0.0001, t + d);
+    o.connect(g).connect(actx.destination); o.start(t); o.stop(t + d + 0.05);
+  } catch {}
+}
+const counting = () => S && S.phase === 'write' && S.startAt && Date.now() + offset < S.startAt;
+const cdNum = () => Math.min(3, Math.max(1, Math.ceil((S.startAt - (Date.now() + offset)) / 1000)));
+
 /* общие кусочки */
 const me = () => S.players.find(p => p.id === S.me);
 const isHost = () => S && S.host === S.me;
 const hostName = () => esc(S.players.find(p => p.id === S.host)?.name || '?');
 const pname = id => esc(S.players.find(p => p.id === id)?.name || 'ушёл');
 const left = () => S.deadline ? Math.max(0, Math.ceil((S.deadline - (Date.now() + offset)) / 1000)) : null;
-const catCard = () => `<div class="cat"><span class="badge m-${rtOf(S)}">${RT[rtOf(S)].t}</span><h2>${rtOf(S) === 'blitz' ? 'Блиц' : esc(catsOf(S)[0])}</h2><p>${RT[rtOf(S)].d}</p>${S.phase === 'write' && S.deadline ? `<div class="timer" id="timer"><span id="tleft">${left()}</span> с</div>` : ''}</div>`;
+const catCard = () => `<div class="cat"><span class="badge m-${rtOf(S)}">${RT[rtOf(S)].t}</span><h2>${rtOf(S) === 'blitz' ? 'Блиц' : esc(catsOf(S)[0])}</h2><p>${RT[rtOf(S)].d}</p>${S.builtin ? '<p class="note">Своих категорий для этого раунда не хватило, взяли из встроенной колоды</p>' : ''}${S.phase === 'write' && S.deadline ? `<div class="timer" id="timer"><span id="tleft">${left()}</span> с</div>` : ''}</div>`;
 const rows = p => `<div class="rows">${S.players.map(x => [x.name, p[x.id] || 0]).sort((a, b) => b[1] - a[1]).map(([n, v]) => `<span>${esc(n)}<b>+${v}</b></span>`).join('')}</div>`;
 function board() {
   const arr = S.players.map(p => [p.name, p.score]).sort((a, b) => b[1] - a[1]), mx = Math.max(1, ...arr.map(a => a[1]));
   return `<div class="bars">${arr.map(([n, v]) => `<div class="bar"><span class="bn">${esc(n)}</span><span class="bt"><i style="width:${v / mx * 100}%"></i></span><b>${v}</b></div>`).join('')}</div>`;
 }
-const seg = (name, opts, cur) => `<div class="seg">${opts.map(([v, l]) => `<button data-set="${name}" data-v="${v}" class="${String(cur) === String(v) ? 'on' : ''}" aria-pressed="${String(cur) === String(v)}">${l}</button>`).join('')}</div>`;
+const segBtns = (name, opts, cur) => opts.map(([v, l]) => `<button data-set="${name}" data-v="${v}" class="${String(cur) === String(v) ? 'on' : ''}" aria-pressed="${String(cur) === String(v)}">${l}</button>`).join('');
+const seg = (name, opts, cur) => `<div class="seg">${segBtns(name, opts, cur)}</div>`;
 const hostOnly = (yes, no) => isHost() ? yes : `<p class="wait">${no}</p>`;
 
 /* экраны */
@@ -108,6 +132,18 @@ function vWait() {
 }
 setInterval(() => { if (code && !S) render(); }, 3000);
 
+// Сколько своих категорий и хватит ли их на выбранный режим
+function setInfo(s) {
+  const o = S.own || { owl: 0, lark: 0, blitz: 0 };
+  if (!o.owl && !o.lark && !o.blitz && !s.onlyOwn) return '';
+  const types = s.mode === 'owl' ? ['owl'] : s.mode === 'lark' ? ['lark'] : ['owl', 'lark', 'blitz'];
+  const need = { owl: 1, lark: 1, blitz: 6 }, name = { owl: 'сов', lark: 'жаворонков', blitz: 'блица' };
+  const short = types.filter(t => o[t] < need[t]);
+  const warn = s.onlyOwn && short.length
+    ? `<p class="warn">Для ${short.map(t => name[t]).join(' и ')} своих категорий не хватает${short.includes('blitz') ? ' (блицу нужно хотя бы 6)' : ''}: эти раунды возьмут категории из встроенной колоды.</p>` : '';
+  return `<p class="hint">В наборе: совы ${o.owl}, жаворонки ${o.lark}, блиц ${o.blitz}.</p>${warn}`;
+}
+
 function vLobby() {
   const s = S.settings, h = isHost(), link = `${location.origin}${location.pathname}?r=${S.code}`;
   const hostOn = S.players.find(p => p.id === S.host)?.online;
@@ -128,18 +164,27 @@ function vLobby() {
     <div class="opts">
       <label>Раундов</label>${seg('rounds', [[3, '3'], [6, '6'], [9, '9'], [12, '12']], s.rounds)}
       <label>Ответов у сов и жаворонков</label>${seg('per', [[1, '1'], [3, '3'], [5, '5']], s.per)}
-      <label>Время на ответы</label>${seg('timer', [[0, 'Без таймера'], [60, '60 с'], [90, '90 с'], [120, '2 мин']], s.timer)}
+      <label>Время на ответы</label><div class="seg">${segBtns('timer', [[0, 'Без таймера'], [60, '60 с'], [90, '90 с'], [120, '2 мин']], s.timer)}<input id="timerC" data-keep class="tnum ${[0, 60, 90, 120].includes(s.timer) ? '' : 'on'}" type="number" inputmode="numeric" min="10" max="900" placeholder="своё, с" aria-label="Своё время в секундах" value="${[0, 60, 90, 120].includes(s.timer) ? '' : s.timer}"></div>
     </div>
-    <h3 style="margin-top:20px">Свои категории</h3>
-    <textarea id="custom" data-keep rows="3" placeholder="По одной на строку, например: Что Вика берёт в отпуск">${esc(s.custom)}</textarea>
-    <p class="hint">Перемешаются со встроенными.</p>` : `
-    <ul class="summary"><li>Режим: <b>${MODES[s.mode].t}</b>. ${MODES[s.mode].d}</li><li>Раундов: <b>${s.rounds}</b>, ответов у сов и жаворонков: <b>${s.per}</b>, в блице по одному на категорию</li><li>Время на ответы: <b>${s.timer ? s.timer + ' с' : 'без таймера'}</b></li>${s.custom.trim() ? `<li>Есть свои категории: ${s.custom.split('\n').filter(x => x.trim()).length}</li>` : ''}</ul>
+    <h3 style="margin-top:20px">Свой набор категорий</h3>
+    ${seg('onlyOwn', [[false, 'Встроенные + свои'], [true, 'Только свой набор']], s.onlyOwn)}
+    <textarea id="custom" data-keep rows="6" maxlength="30000" style="margin-top:10px" placeholder="По одной категории на строку.\n# совы\nКухня\n# жаворонки\nПороды собак\n# блиц\nФрукт">${esc(s.custom)}</textarea>
+    <div class="bar2"><label class="ghost filebtn">Загрузить .txt<input type="file" id="file" accept=".txt,text/plain" hidden></label>${s.custom.trim() ? '<button class="ghost" data-act="clearSet">Очистить</button>' : ''}</div>
+    <p class="hint">Заголовки <b># совы</b>, <b># жаворонки</b>, <b># блиц</b> не обязательны: строки без заголовка идут и в сов, и в жаворонков. До 500 категорий.</p>
+    ${setInfo(s)}` : `
+    <ul class="summary"><li>Режим: <b>${MODES[s.mode].t}</b>. ${MODES[s.mode].d}</li><li>Раундов: <b>${s.rounds}</b>, ответов у сов и жаворонков: <b>${s.per}</b>, в блице по одному на категорию</li><li>Время на ответы: <b>${s.timer ? s.timer + ' с' : 'без таймера'}</b></li>${S.own && (S.own.owl + S.own.lark + S.own.blitz) ? `<li>${s.onlyOwn ? 'Играем только своим набором' : 'Есть свой набор'}: совы ${S.own.owl}, жаворонки ${S.own.lark}, блиц ${S.own.blitz}</li>` : ''}</ul>
     <p class="hint">Настройки меняет ведущий (${hostName()}).</p>`}
   </div></section>
   <div class="go"><p class="err">${esc(err)}</p>${hostOnly(`<button class="btn big" data-act="start" ${S.players.length < 3 ? 'disabled' : ''}>Начать игру</button>`, `Ждём, когда ${hostName()} начнёт игру`)}</div>`;
 }
 
+function vCountdown() {
+  const t = rtOf(S);
+  return `<section><div class="cdbox"><span class="badge m-${t}">${RT[t].t}</span><div class="cdn" id="cdn" aria-live="assertive">${cdNum()}</div><p>${RT[t].d}</p></div></section>`;
+}
+
 function vWrite() {
+  if (counting()) return vCountdown();
   const m = me(), done = m?.done, blitz = rtOf(S) === 'blitz', per = blitz ? S.cats.length : S.settings.per;
   const vals = S.mine || [];
   const field = i => `<input class="ans" id="ans${i}" data-keep maxlength="40" autocomplete="off" placeholder="${blitz ? 'Ответ' : per > 1 ? 'Ответ ' + (i + 1) : 'Ответ'}" aria-label="${blitz ? esc(S.cats[i]) : 'Ответ ' + (i + 1)}" value="${esc(vals[i] || '')}" ${done ? 'disabled' : ''}>`;
@@ -200,7 +245,7 @@ function vFinal() {
 function vTop() {
   if (!code) return '';
   const on = ws && ws.readyState === 1;
-  return `<span><span class="dot ${on ? '' : 'off'}"></span><span class="code">${esc(code)}</span></span>${S && S.round && S.phase !== 'lobby' ? `<span>Раунд ${S.round} из ${S.settings.rounds}</span>` : ''}<button class="ghost" data-act="leave" style="min-height:40px;padding:6px 14px">Выйти</button>`;
+  return `<span><span class="dot ${on ? '' : 'off'}"></span><span class="code">${esc(code)}</span></span>${S && S.round && S.phase !== 'lobby' ? `<span>Раунд ${S.round} из ${S.settings.rounds}</span>` : ''}<button class="ghost" data-act="sound" aria-pressed="${sound}" style="min-height:40px;padding:6px 14px">Звук ${sound ? 'вкл' : 'выкл'}</button><button class="ghost" data-act="leave" style="min-height:40px;padding:6px 14px">Выйти</button>`;
 }
 
 /* отрисовка с сохранением набранного текста */
@@ -215,7 +260,7 @@ function restore(k) {
   if (k.focus) { const el = document.getElementById(k.focus); if (el && !el.disabled) { el.focus(); try { el.setSelectionRange(k.s, k.e); } catch {} } }
 }
 function render() {
-  const key = !code ? 'home' : !S ? 'wait' : S.phase + ':' + S.round + ':' + (S.phase === 'write' ? !!me()?.done : '') + ':' + isHost();
+  const key = !code ? 'home' : !S ? 'wait' : S.phase + ':' + S.round + ':' + (S.phase === 'write' ? !!me()?.done + (counting() ? 'cd' : 'go') : '') + ':' + isHost();
   const keep = key === lastKey ? snapshot() : null;
   app.innerHTML = !code ? vHome() : !S ? vWait() : ({ lobby: vLobby, write: vWrite, group: vGroup, result: vResult, final: vFinal }[S.phase] || vWait)();
   if (keep) restore(keep);
@@ -241,7 +286,7 @@ function enter(create) {
   let c = create ? newCode() : (codeFromUrl() || ($('#cd')?.value || '').toUpperCase().replace(/[^A-Z0-9]/g, ''));
   if (!create && c.length < 3) { showErr('Введи код комнаты'); $('#cd')?.focus(); return; }
   myName = n; LS.set('sv-name', n);
-  code = c; stopped = false; err = ''; S = null;
+  code = c; stopped = false; err = ''; S = null; intent = create ? 'create' : 'join';
   history.replaceState(null, '', `?r=${c}`);
   render(); connect();
 }
@@ -262,12 +307,14 @@ const ACT = {
   score: () => send({ t: 'score' }),
   next: () => send({ t: 'next' }),
   lobby: () => send({ t: 'lobby' }),
+  sound() { sound = !sound; LS.set('sv-sound', sound ? '1' : '0'); unlockAudio(); if (sound) beep(880, 0.15); render(); },
+  clearSet() { const t = $('#custom'); if (t) t.value = ''; setSetting('custom', ''); },
 };
 
 document.addEventListener('click', e => {
   const t = e.target; let el;
   if ((el = t.closest('[data-kick]'))) { send({ t: 'kick', pid: el.dataset.kick }); return; }
-  if ((el = t.closest('[data-set]'))) { const v = el.dataset.v; setSetting(el.dataset.set, isNaN(+v) ? v : +v); return; }
+  if ((el = t.closest('[data-set]'))) { const v = el.dataset.v; setSetting(el.dataset.set, v === 'true' ? true : v === 'false' ? false : isNaN(+v) ? v : +v); if (el.dataset.set === 'timer') { const c = $('#timerC'); if (c) c.value = ''; } return; }
   if ((el = t.closest('[data-a]'))) {
     // ответ уже выбран, а нажали на ответ в другой группе — значит, переносим туда
     const gi = S.groups.findIndex(g => g.includes(el.dataset.a));
@@ -295,7 +342,32 @@ let customT = null;
 document.addEventListener('input', e => {
   if (e.target.classList.contains('ans')) { clearTimeout(draftT); draftT = setTimeout(sendDraft, 500); }
   if (e.target.id === 'custom' && isHost()) { clearTimeout(customT); customT = setTimeout(() => setSetting('custom', $('#custom').value), 600); }
+  if (e.target.id === 'timerC' && isHost()) {
+    clearTimeout(customT);
+    customT = setTimeout(() => { const v = parseInt($('#timerC')?.value, 10); if (v >= 10 && v <= 900) setSetting('timer', v); else if ($('#timerC')?.value) showErr('Время: от 10 до 900 секунд'); }, 700);
+  }
 });
+document.addEventListener('change', async e => {
+  if (e.target.id !== 'file' || !isHost()) return;
+  const f = e.target.files && e.target.files[0];
+  e.target.value = '';
+  if (!f) return;
+  if (f.size > 100000) { showErr('Файл больше 100 КБ, это слишком много категорий'); return; }
+  const text = await f.text();
+  const t = $('#custom'); if (t) t.value = text;
+  setSetting('custom', text.slice(0, 30000));
+});
+// отсчёт 3-2-1: обновляем цифру, пищим на каждой и даём сигнал на старте
+let lastCd = null;
+setInterval(() => {
+  if (!S || S.phase !== 'write' || !S.startAt) { lastCd = null; return; }
+  const cnt = counting(), n = cnt ? cdNum() : 0;
+  if (n === lastCd) return;
+  if (cnt && lastCd === null && n < 3) { lastCd = n; render(); return; } // зашли посреди отсчёта: без писка
+  lastCd = n;
+  if (cnt) { const el = $('#cdn'); if (el) { el.textContent = n; el.style.animation = 'none'; void el.offsetWidth; el.style.animation = ''; } else render(); beep(660, 0.12); }
+  else { beep(990, 0.35); render(); }
+}, 100);
 setInterval(() => {
   if (!S || S.phase !== 'write' || !S.deadline) return;
   const l = left(), el = $('#tleft');

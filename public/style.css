@@ -120,3 +120,14 @@ th{font-size:14px;color:var(--soft);font-weight:500}
 .badge.sm{font-size:12px;padding:2px 8px;margin-left:4px}
 .ghd{grid-column:1/-1;color:#fff;font-size:20px;margin:14px 0 0}
 .bl{font-weight:700;font-size:15px;margin:6px 0 -4px}
+.note{margin:10px auto 0;font-size:14px;opacity:.85;max-width:30em}
+.warn{background:light-dark(#fff4cc,#3a3410);color:light-dark(#5a4500,#ffe08a);border-radius:12px;padding:10px 12px;margin:10px 0 0;font-size:15px}
+.cdbox{text-align:center;padding:40px 12px 60px}
+.cdbox p{margin:0;opacity:.9;font-size:17px}
+.cdn{font-size:clamp(120px,30vw,220px);font-weight:800;line-height:1;color:var(--y);margin:16px 0;font-variant-numeric:tabular-nums}
+.tnum{width:7.5em;min-height:40px;padding:6px 10px;border-radius:14px;font-weight:700;text-align:center}
+.tnum.on{border-color:light-dark(#14183a,#ffd23f)}
+.bar2{display:flex;gap:8px;flex-wrap:wrap;margin-top:10px}
+.bar2 .ghost{color:var(--ink);display:inline-flex;align-items:center;cursor:pointer;border-radius:14px;min-height:44px;padding:10px 18px;font-weight:700}
+.filebtn:focus-within{outline:3px solid var(--y);outline-offset:2px}
+@media (prefers-reduced-motion:no-preference){.cdn{animation:pop .5s ease-out}@keyframes pop{0%{transform:scale(1.3);opacity:.5}100%{transform:scale(1);opacity:1}}}
