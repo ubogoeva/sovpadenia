@@ -108,9 +108,9 @@ async function run() {
   env();
   await version();
   await file('/');
-  const js = await file('/app.js?v=5');
+  const js = await file('/app.js?v=6');
   if (js) { const s = step('Скрипт игры целиком'); /render\(\);\s*if \(codeFromUrl/.test(js) ? s.ok('конец файла на месте') : s.bad('файл обрезан или старый'); }
-  await file('/style.css?v=5');
+  await file('/style.css?v=6');
   await socket();
   const bad = res.filter(r => r.s === 'bad').length;
   const s = step('Итог'); bad ? s.bad(`проблем: ${bad}`) : s.ok('всё в порядке, игра должна работать');

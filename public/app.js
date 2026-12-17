@@ -4,14 +4,14 @@ const app = $('#app'), top = $('#st'), banner = $('#banner');
 const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 const pl = (n, a, b, c) => { const m = n % 10, h = n % 100; return m === 1 && h !== 11 ? a : m >= 2 && m <= 4 && (h < 12 || h > 14) ? b : c; };
 const MODES = {
-  box: { t: 'Как в коробке', d: 'По кругу: совы, жаворонки, блиц' },
-  owl: { t: 'Только совы', d: 'Каждый раунд пишем самые очевидные ответы' },
-  lark: { t: 'Только жаворонки', d: 'Каждый раунд пишем то, до чего другие не додумаются' },
+  box: { t: 'По кругу', d: 'Совпадения, несовпадения и блиц по очереди' },
+  owl: { t: 'Только совпадения', d: 'Каждый раунд пишем самые очевидные ответы' },
+  lark: { t: 'Только несовпадения', d: 'Каждый раунд пишем то, до чего другие не додумаются' },
   mixed: { t: 'Вперемешку', d: 'Тип раунда выпадает случайно и виден до ответа' },
 };
 const RT = {
-  owl: { t: 'Совы', d: '+1 за каждого, у кого есть такой же ответ' },
-  lark: { t: 'Жаворонки', d: '+1 за каждый ответ, которого больше ни у кого нет' },
+  owl: { t: 'Совпадения', d: 'Пиши самое очевидное: +1 за каждого, у кого есть такой же ответ' },
+  lark: { t: 'Несовпадения', d: 'Пиши то, до чего другие не додумаются: +1 за каждый ответ, которого больше ни у кого нет' },
   blitz: { t: 'Блиц', d: 'Шесть категорий, на каждую один ответ. +1 за каждого, кто ответил так же' },
 };
 const rtOf = r => r.rtype || (r.mode === 'unique' || r.rmode === 'unique' ? 'lark' : 'owl');
@@ -48,7 +48,9 @@ function connect() {
     if (m.t === 'state') {
       offset = m.now - Date.now();
       if (S && (S.phase !== m.phase || S.round !== m.round)) sel = null;
+      const rrHit = S && m.round === S.round && m.rr > S.rr && m.rrIdx >= 0 ? m.rrIdx : -1;
       S = m; intent = 'join'; waitSince = 0; tries = 0; render();
+      if (rrHit >= 0) { const el = $('#ans' + rrHit); if (el) { el.value = ''; el.classList.add('fresh'); } }
     } else if (m.t === 'err') showErr(m.msg);
   };
   sock.onclose = e => {
@@ -137,11 +139,11 @@ function setInfo(s) {
   const o = S.own || { owl: 0, lark: 0, blitz: 0 };
   if (!o.owl && !o.lark && !o.blitz && !s.onlyOwn) return '';
   const types = s.mode === 'owl' ? ['owl'] : s.mode === 'lark' ? ['lark'] : ['owl', 'lark', 'blitz'];
-  const need = { owl: 1, lark: 1, blitz: 6 }, name = { owl: 'сов', lark: 'жаворонков', blitz: 'блица' };
+  const need = { owl: 1, lark: 1, blitz: 6 }, name = { owl: 'совпадений', lark: 'несовпадений', blitz: 'блица' };
   const short = types.filter(t => o[t] < need[t]);
   const warn = s.onlyOwn && short.length
     ? `<p class="warn">Для ${short.map(t => name[t]).join(' и ')} своих категорий не хватает${short.includes('blitz') ? ' (блицу нужно хотя бы 6)' : ''}: эти раунды возьмут категории из встроенной колоды.</p>` : '';
-  return `<p class="hint">В наборе: совы ${o.owl}, жаворонки ${o.lark}, блиц ${o.blitz}.</p>${warn}`;
+  return `<p class="hint">В наборе: совпадения ${o.owl}, несовпадения ${o.lark}, блиц ${o.blitz}.</p>${warn}`;
 }
 
 function vLobby() {
@@ -163,16 +165,16 @@ function vLobby() {
     <div class="modes">${Object.entries(MODES).map(([k, m]) => `<button class="mode ${s.mode === k ? 'on' : ''}" data-set="mode" data-v="${k}" aria-pressed="${s.mode === k}"><b>${m.t}</b><span>${m.d}</span></button>`).join('')}</div>
     <div class="opts">
       <label>Раундов</label>${seg('rounds', [[3, '3'], [6, '6'], [9, '9'], [12, '12']], s.rounds)}
-      <label>Ответов у сов и жаворонков</label>${seg('per', [[1, '1'], [3, '3'], [5, '5']], s.per)}
+      <label>Ответов за раунд (кроме блица)</label>${seg('per', [[1, '1'], [3, '3'], [5, '5']], s.per)}
       <label>Время на ответы</label><div class="seg">${segBtns('timer', [[0, 'Без таймера'], [60, '60 с'], [90, '90 с'], [120, '2 мин']], s.timer)}<input id="timerC" data-keep class="tnum ${[0, 60, 90, 120].includes(s.timer) ? '' : 'on'}" type="number" inputmode="numeric" min="10" max="900" placeholder="своё, с" aria-label="Своё время в секундах" value="${[0, 60, 90, 120].includes(s.timer) ? '' : s.timer}"></div>
     </div>
     <h3 style="margin-top:20px">Свой набор категорий</h3>
     ${seg('onlyOwn', [[false, 'Встроенные + свои'], [true, 'Только свой набор']], s.onlyOwn)}
-    <textarea id="custom" data-keep rows="6" maxlength="30000" style="margin-top:10px" placeholder="По одной категории на строку.\n# совы\nКухня\n# жаворонки\nПороды собак\n# блиц\nФрукт">${esc(s.custom)}</textarea>
+    <textarea id="custom" data-keep rows="6" maxlength="30000" style="margin-top:10px" placeholder="По одной категории на строку.\n# совпадения\nКухня\n# несовпадения\nПороды собак\n# блиц\nФрукт">${esc(s.custom)}</textarea>
     <div class="bar2"><label class="ghost filebtn">Загрузить .txt<input type="file" id="file" accept=".txt,text/plain" hidden></label>${s.custom.trim() ? '<button class="ghost" data-act="clearSet">Очистить</button>' : ''}</div>
-    <p class="hint">Заголовки <b># совы</b>, <b># жаворонки</b>, <b># блиц</b> не обязательны: строки без заголовка идут и в сов, и в жаворонков. До 500 категорий.</p>
+    <p class="hint">Заголовки <b># совпадения</b>, <b># несовпадения</b>, <b># блиц</b> не обязательны: строки без заголовка идут и в совпадения, и в несовпадения. До 500 категорий.</p>
     ${setInfo(s)}` : `
-    <ul class="summary"><li>Режим: <b>${MODES[s.mode].t}</b>. ${MODES[s.mode].d}</li><li>Раундов: <b>${s.rounds}</b>, ответов у сов и жаворонков: <b>${s.per}</b>, в блице по одному на категорию</li><li>Время на ответы: <b>${s.timer ? s.timer + ' с' : 'без таймера'}</b></li>${S.own && (S.own.owl + S.own.lark + S.own.blitz) ? `<li>${s.onlyOwn ? 'Играем только своим набором' : 'Есть свой набор'}: совы ${S.own.owl}, жаворонки ${S.own.lark}, блиц ${S.own.blitz}</li>` : ''}</ul>
+    <ul class="summary"><li>Режим: <b>${MODES[s.mode].t}</b>. ${MODES[s.mode].d}</li><li>Раундов: <b>${s.rounds}</b>, ответов за раунд: <b>${s.per}</b>, в блице по одному на категорию</li><li>Время на ответы: <b>${s.timer ? s.timer + ' с' : 'без таймера'}</b></li>${S.own && (S.own.owl + S.own.lark + S.own.blitz) ? `<li>${s.onlyOwn ? 'Играем только своим набором' : 'Есть свой набор'}: совпадения ${S.own.owl}, несовпадения ${S.own.lark}, блиц ${S.own.blitz}</li>` : ''}</ul>
     <p class="hint">Настройки меняет ведущий (${hostName()}).</p>`}
   </div></section>
   <div class="go"><p class="err">${esc(err)}</p>${hostOnly(`<button class="btn big" data-act="start" ${S.players.length < 3 ? 'disabled' : ''}>Начать игру</button>`, `Ждём, когда ${hostName()} начнёт игру`)}</div>`;
@@ -189,10 +191,11 @@ function vWrite() {
   const vals = S.mine || [];
   const field = i => `<input class="ans" id="ans${i}" data-keep maxlength="40" autocomplete="off" placeholder="${blitz ? 'Ответ' : per > 1 ? 'Ответ ' + (i + 1) : 'Ответ'}" aria-label="${blitz ? esc(S.cats[i]) : 'Ответ ' + (i + 1)}" value="${esc(vals[i] || '')}" ${done ? 'disabled' : ''}>`;
   const ready = S.players.filter(p => p.done).length;
-  return `<section>${catCard()}
+  const rr = isHost() && !blitz ? `<div class="rrb"><button class="ghost" data-act="reroll" data-i="0">Сменить категорию</button></div>` : '';
+  return `<section>${catCard().replace(/<\/div>$/, rr + '</div>')}
   <div class="wr">
     <form class="card af" id="ansf"><h3>${done ? 'Ответы сданы' : blitz ? 'По одному ответу на категорию' : per > 1 ? `Напиши ${per} ${pl(per, 'ответ', 'ответа', 'ответов')}` : 'Твой ответ'}</h3>
-      ${Array.from({ length: per }, (_, i) => blitz ? `<label class="bl" for="ans${i}">${esc(S.cats[i])}</label>${field(i)}` : field(i)).join('')}
+      ${Array.from({ length: per }, (_, i) => blitz ? `<div class="blrow"><label class="bl" for="ans${i}">${esc(S.cats[i])}</label>${isHost() ? `<button type="button" class="mini" data-act="reroll" data-i="${i}" aria-label="Заменить категорию ${esc(S.cats[i])}">Заменить</button>` : ''}</div>${field(i)}` : field(i)).join('')}
       ${done ? `<button class="ghost" type="button" data-act="unsubmit">Изменить ответы</button>` : `<button class="btn big">Готово</button>`}
       <p class="hint">Остальные не видят твои ответы до конца раунда.${S.deadline ? ' Когда время выйдет, засчитается то, что успел написать.' : ''}</p>
     </form>
@@ -308,6 +311,7 @@ const ACT = {
   next: () => send({ t: 'next' }),
   lobby: () => send({ t: 'lobby' }),
   sound() { sound = !sound; LS.set('sv-sound', sound ? '1' : '0'); unlockAudio(); if (sound) beep(880, 0.15); render(); },
+  reroll(el) { send({ t: 'reroll', i: +el.dataset.i || 0 }); },
   clearSet() { const t = $('#custom'); if (t) t.value = ''; setSetting('custom', ''); },
 };
 
@@ -323,7 +327,7 @@ document.addEventListener('click', e => {
     sel = sel === el.dataset.a ? null : el.dataset.a; render(); return;
   }
   if ((el = t.closest('[data-g]')) && sel && isHost() && (el.dataset.g === 'new' || el.classList.contains('target'))) { const to = el.dataset.g === 'new' ? 'new' : +el.dataset.g; send({ t: 'move', aid: sel, to }); sel = null; render(); return; }
-  if ((el = t.closest('[data-act]')) && ACT[el.dataset.act]) { e.preventDefault(); ACT[el.dataset.act](); }
+  if ((el = t.closest('[data-act]')) && ACT[el.dataset.act]) { e.preventDefault(); ACT[el.dataset.act](el); }
 });
 document.addEventListener('keydown', e => {
   const t = e.target;
@@ -374,15 +378,15 @@ setInterval(() => {
   if (el) { el.textContent = l; $('#timer')?.classList.toggle('low', l <= 10); }
   if (l <= 2 && !flushed) { flushed = true; sendDraft(); }
 }, 250);
-// пульс: сервер по нему понимает, кто реально в сети; молчащий сервер — повод переподключиться
+// пульс раз в 25 с: на него отвечает автоответ Cloudflare, не будя комнату; молчащий сервер — повод переподключиться
 function reconnectNow() { const old = ws; ws = null; try { old && old.close(); } catch {} retry = 0; connect(); }
 setInterval(() => {
   if (!code || stopped || !ws) return;
   if (ws.readyState === 1) {
-    if (Date.now() - lastRx > 25000) reconnectNow(); else send({ t: 'ping' });
+    if (Date.now() - lastRx > 60000) reconnectNow(); else send({ t: 'ping' });
   }
-}, 10000);
-document.addEventListener('visibilitychange', () => { if (!document.hidden && code && !stopped && (!ws || ws.readyState > 1 || Date.now() - lastRx > 15000)) reconnectNow(); });
+}, 25000);
+document.addEventListener('visibilitychange', () => { if (!document.hidden && code && !stopped && (!ws || ws.readyState > 1 || Date.now() - lastRx > 40000)) reconnectNow(); });
 
 render();
 if (codeFromUrl() && myName) enter(false);
