@@ -1,7 +1,7 @@
 import { DurableObject } from 'cloudflare:workers';
 import { DECKS, NEED, parseSet, pick, autoGroup, groupValue, points } from './game.js';
 
-const VERSION = '2026-12-17.2';
+const VERSION = '2026-12-19.1';
 
 // Воркер: статика из public/, WebSocket /ws/КОД уходит в комнату (Durable Object на код).
 export default {

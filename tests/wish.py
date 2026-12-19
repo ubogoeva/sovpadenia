@@ -2,12 +2,27 @@ import time, subprocess, json
 from playwright.sync_api import sync_playwright
 import pathlib, tempfile
 ROOT = pathlib.Path(__file__).resolve().parent.parent
-GAME = ROOT / 'src' / 'game.js'
 OUT = pathlib.Path(tempfile.gettempdir())
 SETFILE = OUT / 'sovpadenia-set.txt'
 U='http://localhost:8787/'
-DECKS=json.loads(subprocess.check_output(['node','--input-type=module','-e',f"import('{GAME.as_uri()}').then(g=>console.log(JSON.stringify(g.DECKS)))"]))
+# Встроенные колоды читаем из categories_default.txt так же, как parseSet в src/game.js
+def read_decks(path):
+    heads=[('несовпад','lark'),('совпад','owl'),('сов','owl'),('жаворон','lark'),('блиц','blitz')]
+    out={'owl':[],'lark':[],'blitz':[]}; cur=None
+    for line in path.read_text(encoding='utf-8').splitlines():
+        line=line.strip()
+        if not line: continue
+        if line.startswith('#'):
+            h=line.lstrip('#').strip().lower().replace('ё','е')
+            hit=[k for pre,k in heads if h.startswith(pre)]
+            if hit: cur=hit[0]
+            continue
+        for k in ([cur] if cur else ['owl','lark']):
+            if line[:80] not in out[k]: out[k].append(line[:80])
+    return out
+DECKS=read_decks(ROOT / 'categories_default.txt')
 ok=lambda c,m: print(('PASS ' if c else 'FAIL ')+m)
+ok(len(DECKS['owl'])>=1 and len(DECKS['lark'])>=1 and len(DECKS['blitz'])>=6, f"categories_default.txt: совпадений {len(DECKS['owl'])}, несовпадений {len(DECKS['lark'])}, блица {len(DECKS['blitz'])}")
 with sync_playwright() as p:
     b=p.chromium.launch(); errs=[]
     def page(n=None):
