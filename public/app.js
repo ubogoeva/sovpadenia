@@ -146,6 +146,8 @@ function setInfo(s) {
   return `<p class="hint">В наборе: совпадения ${o.owl}, несовпадения ${o.lark}, блиц ${o.blitz}.</p>${warn}`;
 }
 
+const packsOn = s => s.packs || [];
+
 function vLobby() {
   const s = S.settings, h = isHost(), link = `${location.origin}${location.pathname}?r=${S.code}`;
   const hostOn = S.players.find(p => p.id === S.host)?.online;
@@ -168,13 +170,16 @@ function vLobby() {
       <label>Ответов за раунд (кроме блица)</label>${seg('per', [[1, '1'], [3, '3'], [5, '5']], s.per)}
       <label>Время на ответы</label><div class="seg">${segBtns('timer', [[0, 'Без таймера'], [60, '60 с'], [90, '90 с'], [120, '2 мин']], s.timer)}<input id="timerC" data-keep class="tnum ${[0, 60, 90, 120].includes(s.timer) ? '' : 'on'}" type="number" inputmode="numeric" min="10" max="900" placeholder="своё, с" aria-label="Своё время в секундах" value="${[0, 60, 90, 120].includes(s.timer) ? '' : s.timer}"></div>
     </div>
+    <h3 style="margin-top:20px">Встроенные наборы</h3>
+    <div class="modes">${(S.packs || []).map(p => { const on = packsOn(s).includes(p.id); return `<button class="mode pack ${on ? 'on' : ''}" data-pack="${esc(p.id)}" aria-pressed="${on}"><b>${on ? '✓ ' : ''}${esc(p.t)}</b><span>${esc(p.d)}</span></button>`; }).join('')}</div>
+    <p class="hint">Можно включить один или оба. Хотя бы один всегда включён.</p>
     <h3 style="margin-top:20px">Свой набор категорий</h3>
     ${seg('onlyOwn', [[false, 'Встроенные + свои'], [true, 'Только свой набор']], s.onlyOwn)}
     <textarea id="custom" data-keep rows="6" maxlength="30000" style="margin-top:10px" placeholder="По одной категории на строку.\n# совпадения\nКухня\n# несовпадения\nПороды собак\n# блиц\nФрукт">${esc(s.custom)}</textarea>
     <div class="bar2"><label class="ghost filebtn">Загрузить .txt<input type="file" id="file" accept=".txt,text/plain" hidden></label>${s.custom.trim() ? '<button class="ghost" data-act="clearSet">Очистить</button>' : ''}</div>
     <p class="hint">Заголовки <b># совпадения</b>, <b># несовпадения</b>, <b># блиц</b> не обязательны: строки без заголовка идут и в совпадения, и в несовпадения. До 500 категорий.</p>
     ${setInfo(s)}` : `
-    <ul class="summary"><li>Режим: <b>${MODES[s.mode].t}</b>. ${MODES[s.mode].d}</li><li>Раундов: <b>${s.rounds}</b>, ответов за раунд: <b>${s.per}</b>, в блице по одному на категорию</li><li>Время на ответы: <b>${s.timer ? s.timer + ' с' : 'без таймера'}</b></li>${S.own && (S.own.owl + S.own.lark + S.own.blitz) ? `<li>${s.onlyOwn ? 'Играем только своим набором' : 'Есть свой набор'}: совпадения ${S.own.owl}, несовпадения ${S.own.lark}, блиц ${S.own.blitz}</li>` : ''}</ul>
+    <ul class="summary"><li>Режим: <b>${MODES[s.mode].t}</b>. ${MODES[s.mode].d}</li><li>Раундов: <b>${s.rounds}</b>, ответов за раунд: <b>${s.per}</b>, в блице по одному на категорию</li><li>Время на ответы: <b>${s.timer ? s.timer + ' с' : 'без таймера'}</b></li>${s.onlyOwn ? '' : `<li>Наборы: <b>${(S.packs || []).filter(p => packsOn(s).includes(p.id)).map(p => esc(p.t)).join(', ')}</b></li>`}${S.own && (S.own.owl + S.own.lark + S.own.blitz) ? `<li>${s.onlyOwn ? 'Играем только своим набором' : 'Есть свой набор'}: совпадения ${S.own.owl}, несовпадения ${S.own.lark}, блиц ${S.own.blitz}</li>` : ''}</ul>
     <p class="hint">Настройки меняет ведущий (${hostName()}).</p>`}
   </div></section>
   <div class="go"><p class="err">${esc(err)}</p>${hostOnly(`<button class="btn big" data-act="start" ${S.players.length < 3 ? 'disabled' : ''}>Начать игру</button>`, `Ждём, когда ${hostName()} начнёт игру`)}</div>`;
@@ -319,6 +324,12 @@ document.addEventListener('click', e => {
   const t = e.target; let el;
   if ((el = t.closest('[data-kick]'))) { send({ t: 'kick', pid: el.dataset.kick }); return; }
   if ((el = t.closest('[data-set]'))) { const v = el.dataset.v; setSetting(el.dataset.set, v === 'true' ? true : v === 'false' ? false : isNaN(+v) ? v : +v); if (el.dataset.set === 'timer') { const c = $('#timerC'); if (c) c.value = ''; } return; }
+  if ((el = t.closest('[data-pack]'))) {
+    const id = el.dataset.pack, on = packsOn(S.settings);
+    const next = on.includes(id) ? on.filter(x => x !== id) : [...on, id];
+    if (next.length) setSetting('packs', next); else showErr('Хотя бы один встроенный набор должен быть включён');
+    return;
+  }
   if ((el = t.closest('[data-a]'))) {
     // ответ уже выбран, а нажали на ответ в другой группе — значит, переносим туда
     const gi = S.groups.findIndex(g => g.includes(el.dataset.a));

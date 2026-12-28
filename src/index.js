@@ -1,7 +1,7 @@
 import { DurableObject } from 'cloudflare:workers';
-import { DECKS, NEED, parseSet, pick, autoGroup, groupValue, points } from './game.js';
+import { PACKS, PACK_IDS, builtinDeck, NEED, parseSet, pick, autoGroup, groupValue, points } from './game.js';
 
-const VERSION = '2026-12-27.1';
+const VERSION = '2026-12-28.1';
 
 // Воркер: статика из public/, WebSocket /ws/КОД уходит в комнату (Durable Object на код).
 export default {
@@ -38,6 +38,8 @@ const clone = x => JSON.parse(JSON.stringify(x));
 const MODES = ['box', 'owl', 'lark', 'mixed'];
 const BOX = ['owl', 'lark', 'blitz']; // порядок раундов «как в коробке»
 const scoring = rtype => rtype === 'lark' ? 'unique' : 'match';
+// Включённые встроенные наборы: только известные id и хотя бы один, иначе null
+const cleanPacks = a => { const r = Array.isArray(a) ? PACK_IDS.filter(id => a.includes(id)) : []; return r.length ? r : null; };
 // Комнаты, сохранённые старой версией, переводим на новые режимы
 function migrate(g) {
   if (!g) return g;
@@ -48,13 +50,14 @@ function migrate(g) {
   delete g.decks; delete g.bi;
   if (!Array.isArray(g.used)) g.used = [];
   if (typeof g.settings.onlyOwn !== 'boolean') g.settings.onlyOwn = false;
+  g.settings.packs = cleanPacks(g.settings.packs) || [...PACK_IDS];
   return g;
 }
 
 function newGame(code) {
   return {
     code, host: null, phase: 'lobby', players: [], scores: {},
-    settings: { mode: 'box', rounds: 6, per: 5, timer: 90, custom: '', onlyOwn: false },
+    settings: { mode: 'box', rounds: 6, per: 5, timer: 90, custom: '', onlyOwn: false, packs: [...PACK_IDS] },
     used: [], round: 0, rtype: 'owl', rmode: 'match', cats: [], cat: '', deadline: null,
     answers: {}, submitted: {}, ans: [], groups: [], auto: [], hist: [], touched: Date.now(), createdAt: Date.now(), games: 0,
   };
@@ -213,6 +216,7 @@ export class Room extends DurableObject {
         if (Number.isInteger(s.timer) && (s.timer === 0 || (s.timer >= 10 && s.timer <= 900))) S.timer = s.timer;
         if (typeof s.custom === 'string') S.custom = s.custom.slice(0, 30000);
         if (typeof s.onlyOwn === 'boolean') S.onlyOwn = s.onlyOwn;
+        S.packs = cleanPacks(s.packs) || S.packs;
         break;
       }
       case 'start': {
@@ -223,7 +227,7 @@ export class Room extends DurableObject {
         {
           const own = parseSet(g.settings.custom), S = g.settings;
           this.log('game_start', { game: (g.games || 0) + 1, mode: S.mode, rounds: S.rounds, per: S.per, timer: S.timer,
-            onlyOwn: S.onlyOwn, ownSet: { owl: own.owl.length, lark: own.lark.length, blitz: own.blitz.length },
+            packs: S.packs, onlyOwn: S.onlyOwn, ownSet: { owl: own.owl.length, lark: own.lark.length, blitz: own.blitz.length },
             players: g.players.map(p => p.name), countries: [...new Set(this.ctx.getWebSockets().map(w => w.deserializeAttachment()?.country).filter(Boolean))] });
         }
         g.scores = Object.fromEntries(g.players.map(p => [p.id, 0]));
@@ -368,13 +372,13 @@ export class Room extends DurableObject {
     this.broadcast();
   }
 
-  // Колода для типа раунда: встроенная + свой набор, или только свой набор.
+  // Колода для типа раунда: включённые встроенные наборы + свой набор, или только свой набор.
   // Если своих категорий для этого типа не хватает, берём встроенную и помечаем раунд.
   deck(rtype) {
-    const S = this.g.settings, own = parseSet(S.custom)[rtype];
+    const S = this.g.settings, own = parseSet(S.custom)[rtype], all = [...new Set([...own, ...builtinDeck(S.packs, rtype)])];
     if (S.onlyOwn && own.length >= NEED[rtype]) return { list: own, builtin: false };
-    if (S.onlyOwn) return { list: [...new Set([...own, ...DECKS[rtype]])], builtin: true };
-    return { list: [...new Set([...own, ...DECKS[rtype]])], builtin: false };
+    if (S.onlyOwn) return { list: all, builtin: true };
+    return { list: all, builtin: false };
   }
 
   nextRound() {
@@ -419,6 +423,7 @@ export class Room extends DurableObject {
     if (g.phase === 'lobby' || g.phase === 'final') {
       // сколько категорий в своём наборе, чтобы ведущий видел, хватает ли их
       const own = parseSet(g.settings.custom);
+      v.packs = PACKS.map(({ id, t, d }) => ({ id, t, d }));
       v.own = { owl: own.owl.length, lark: own.lark.length, blitz: own.blitz.length };
     }
     if (g.phase === 'write') v.mine = g.answers[pid] || [];   // чужие ответы до раскрытия не уходят

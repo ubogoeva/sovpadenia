@@ -10,6 +10,7 @@ npx wrangler dev --port 8787 --var EMPTY_CLOSE_MS:6000
 python3 tests/wish.py      # закрытие комнат, свой набор, отсчёт, своё время, без повторов, блиц (~3 мин)
 python3 tests/reroll.py    # названия режимов, замена категории в совпадениях и в блице
 python3 tests/presence.py  # ведущий вышел / замолчал / закрыл вкладку (~2,5 мин, ждёт 60 с тишины)
+python3 tests/packs.py     # встроенные наборы: выбор в лобби, категории только из включённых
 python3 tests/box.py       # три типа раундов подряд, подсчёт очков в блице
 python3 tests/diag.py      # страница /diag
 ```
