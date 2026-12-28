@@ -1,9 +1,10 @@
 // Чистая логика игры: категории, сопоставление ответов, подсчёт очков.
 
-// Встроенные колоды лежат в categories_default.txt в корне репозитория, в формате своего набора
+// Встроенные наборы лежат в categories_*.txt в корне репозитория, в формате своего набора
 // (см. parseSet ниже). Wrangler подключает .txt как строку. owl — Совпадения, lark — Несовпадения,
 // blitz — общий запас для блица: раунд берёт из него 6 случайных категорий.
-import DEFAULT_TEXT from '../categories_default.txt';
+import CLASSIC_TEXT from '../categories_default.txt';
+import SETS_TEXT from '../categories_sets.txt';
 
 export const NEED = { owl: 1, lark: 1, blitz: 6 }; // сколько категорий берёт один раунд
 
@@ -43,9 +44,16 @@ export function pick(deck, used, n) {
   return out;
 }
 
-export const DECKS = parseSet(DEFAULT_TEXT, Infinity);
+// Встроенные наборы, ведущий включает в лобби один или несколько. Новый набор — это файл и строка здесь.
+// В каждом наборе должны быть все три колоды, в блице не меньше 6 категорий. id менять нельзя: он хранится в комнатах.
+export const PACKS = [
+  { id: 'classic', t: 'Классика', d: 'Широкие темы и ассоциации: «Кухня», «Море», «Хобби»', decks: parseSet(CLASSIC_TEXT, Infinity) },
+  { id: 'sets', t: 'Категории-множества', d: 'Темы с конкретными элементами: «Галогены», «Смертные грехи», «Созвездия»', decks: parseSet(SETS_TEXT, Infinity) },
+];
+export const PACK_IDS = PACKS.map(p => p.id);
 
-export const ALL_CATS = [...DECKS.owl, ...DECKS.lark, ...DECKS.blitz];
+// Встроенная колода для типа раунда из включённых наборов
+export const builtinDeck = (ids, rtype) => [...new Set(PACKS.filter(p => ids.includes(p.id)).flatMap(p => p.decks[rtype]))];
 
 export const shuffle = a => { a = a.slice(); for (let i = a.length - 1; i > 0; i--) { const j = Math.floor(Math.random() * (i + 1)); [a[i], a[j]] = [a[j], a[i]]; } return a; };
 

@@ -5,7 +5,7 @@ ROOT = pathlib.Path(__file__).resolve().parent.parent
 OUT = pathlib.Path(tempfile.gettempdir())
 SETFILE = OUT / 'sovpadenia-set.txt'
 U='http://localhost:8787/'
-# Встроенные колоды читаем из categories_default.txt так же, как parseSet в src/game.js
+# Встроенные наборы читаем из categories_*.txt так же, как parseSet в src/game.js
 def read_decks(path):
     heads=[('несовпад','lark'),('совпад','owl'),('сов','owl'),('жаворон','lark'),('блиц','blitz')]
     out={'owl':[],'lark':[],'blitz':[]}; cur=None
@@ -20,9 +20,10 @@ def read_decks(path):
         for k in ([cur] if cur else ['owl','lark']):
             if line[:80] not in out[k]: out[k].append(line[:80])
     return out
-DECKS=read_decks(ROOT / 'categories_default.txt')
+PACKS=[read_decks(ROOT / f) for f in ('categories_default.txt','categories_sets.txt')]
+DECKS={k:PACKS[0][k]+PACKS[1][k] for k in PACKS[0]}
 ok=lambda c,m: print(('PASS ' if c else 'FAIL ')+m)
-ok(len(DECKS['owl'])>=1 and len(DECKS['lark'])>=1 and len(DECKS['blitz'])>=6, f"categories_default.txt: совпадений {len(DECKS['owl'])}, несовпадений {len(DECKS['lark'])}, блица {len(DECKS['blitz'])}")
+for n,d in zip(('categories_default.txt','categories_sets.txt'),PACKS): ok(len(d['owl'])>=1 and len(d['lark'])>=1 and len(d['blitz'])>=6, f"{n}: совпадений {len(d['owl'])}, несовпадений {len(d['lark'])}, блица {len(d['blitz'])}")
 with sync_playwright() as p:
     b=p.chromium.launch(); errs=[]
     def page(n=None):
